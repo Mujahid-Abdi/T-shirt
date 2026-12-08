@@ -2,16 +2,20 @@
   "name": "tshirt-system",
   "private": true,
   "type": "module",
-  "version": "0.1.0",
-  "workspaces": ["server"],
+  "version": "0.2.0",
+  "workspaces": [
+    "server",
+    "dashboard"
+  ],
   "scripts": {
     "dev": "npm run dev -w server",
-    "build": "npm run build -w server",
+    "build": "npm run build -w server && npm run build -w dashboard",
     "start": "npm run start -w server",
-    "typecheck": "npm run typecheck -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w dashboard",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "npm run test -w server"
+    "test": "npm run test -w server",
+    "dev:dashboard": "npm run dev -w dashboard"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
@@ -19,5 +23,7 @@
     "prettier": "^3.4.2",
     "typescript-eslint": "^8.19.0"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

@@ -2,6 +2,7 @@ import { createApp } from './api/app.js';
 import { env } from './config/env.js';
 import { checkFirestore } from './config/firebase.js';
 import { logger } from './config/logger.js';
+import { startTelegramBot } from './bot/telegram.js';
 
 async function main() {
   const firestore = await checkFirestore();
@@ -9,6 +10,7 @@ async function main() {
   else logger.warn(`Firestore not available yet: ${firestore.error}`);
 
   const app = createApp();
+  startTelegramBot();
   const server = app.listen(env.PORT, () => {
     logger.info(`Server listening on http://localhost:${env.PORT} (${env.NODE_ENV})`);
   });
