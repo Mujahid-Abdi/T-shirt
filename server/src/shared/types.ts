@@ -1,4 +1,4 @@
-import type { AdminRole, DeliveryStatus, OrderStatus, Size } from './constants.js';
+import type { AdminPage, AdminRole, DeliveryStatus, OrderStatus, Size } from './constants.js';
 
 /** Admin-configurable limits for the text printed on the T-shirt. */
 export interface ShirtLimits {
@@ -27,7 +27,12 @@ export interface Admin {
   passwordHash: string;
   role: AdminRole;
   active: boolean;
+  permissions?: AdminPage[];
+  telegramId?: number | null;
+  displayName?: string | null;
+  tokenVersion?: number;
   createdAt: string;
+  updatedAt?: string;
 }
 
 /** Document: orders/{id} */
@@ -56,10 +61,12 @@ export interface Order {
   paymentNotificationStatus?: 'pending' | 'sending' | 'sent' | 'failed';
   paymentNotificationSentAt?: string | null;
   paymentNotificationSendingAt?: string | null;
+  paymentNotificationAdmin?: string | null;
   paymentNotificationError?: string | null;
   deliveryNotificationStatus?: 'pending' | 'sending' | 'sent' | 'failed';
   deliveryNotificationSentAt?: string | null;
   deliveryNotificationSendingAt?: string | null;
+  deliveryNotificationAdmin?: string | null;
   deliveryNotificationError?: string | null;
   createdAt: string;
   updatedAt: string;

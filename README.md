@@ -107,3 +107,43 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+## Render Deployment & Automatic Health Monitoring
+
+### 1. Render Web Service Configuration
+
+- **Build Command**: `npm install && npm run build -w server`
+- **Start Command**: `npm run start` (starts `node dist/index.js` from `server/`, listening on `process.env.PORT` and binding `HOST=0.0.0.0`)
+- **Health Check Path**: `/healthz` (lightweight HTTP 200 liveness check returning `{ "status": "ok" }`, or `503` during graceful shutdown)
+- **Instances**: Run a **single** backend instance when using Telegram long polling (`BOT_TOKEN`) so duplicate polling instances are never started.
+- **Required Render Environment Variables** (keep all secrets in Render Environment Variables, never in source code):
+  - `NODE_ENV=production`
+  - `HOST=0.0.0.0`
+  - `BOT_TOKEN`
+  - `JWT_SECRET`
+  - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`
+  - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
+  - `DASHBOARD_ORIGIN` (deployed dashboard URL)
+  - `HEALTH_CHECK_TOKEN` (generate a random 32+ char secret for `/api/monitor/heartbeat`; never expose to the dashboard)
+  - `BACKEND_PUBLIC_URL` (optional; public Render service URL displayed on the admin Backend Health page)
+
+### 2. GitHub Actions External Heartbeat Scheduler
+
+The workflow [`.github/workflows/humsj-health-check.yml`](.github/workflows/humsj-health-check.yml) runs on a 10-minute cron schedule (`*/10 * * * *`) and supports manual runs (`workflow_dispatch`). It calls `POST /api/monitor/heartbeat` with up to 3 retries (`10s`, `20s`, `30s` delays) and a 20-second request timeout.
+
+Configure these in your GitHub repository (**Settings → Secrets and variables → Actions**):
+
+- **Repository Secret** `HUMSJ_HEALTH_CHECK_TOKEN`: exact same value as `HEALTH_CHECK_TOKEN` in Render.
+- **Repository Variable** `HUMSJ_BACKEND_URL`: base URL of your deployed Render backend (for example, `https://humsj-tshirt-api.onrender.com`, without trailing `/api/...`).
+
+### 3. Render Free-Tier Limitations
+
+- Free Render web services sleep after **15 minutes** without inbound traffic.
+- The external GitHub Actions heartbeat is intended to provide inbound traffic every **10 minutes**.
+- GitHub Actions scheduled workflows are **best-effort** and can be delayed during periods of high platform load.
+- A delayed or missed schedule may allow the backend to sleep.
+- Render can restart services independently for maintenance or infrastructure events.
+- Free Render services are **not recommended for production applications**.
+- A 24/7 service consumes approximately **720–744 hours** monthly, which fits within the **750 monthly free instance-hour allowance** only if it is the sole continuously running free instance in the workspace.
+- This approach is a **best-effort workaround**, not guaranteed uptime.
+

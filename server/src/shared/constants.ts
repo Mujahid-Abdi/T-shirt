@@ -8,10 +8,22 @@ export const COLLECTIONS = {
   admins: 'admins',
   settings: 'settings',
   botSessions: 'botSessions',
+  telegramDirectory: 'telegramDirectory',
+  systemMeta: 'systemMeta',
+  auditLogs: 'auditLogs',
 } as const;
 
 /** The single settings document lives at settings/main */
 export const SETTINGS_DOC_ID = 'main';
+
+/** Single authoritative superadmin reference document lives at systemMeta/superadmin */
+export const SUPERADMIN_META_DOC_ID = 'superadmin';
+
+/** Dedicated Firestore health monitor document lives at systemMeta/healthMonitor */
+export const HEALTH_MONITOR_DOC_ID = 'healthMonitor';
+
+export const ADMIN_PAGES = ['overview', 'orders', 'shirts', 'payments', 'settings', 'users', 'health'] as const;
+export type AdminPage = (typeof ADMIN_PAGES)[number];
 
 export const SIZES = ['M', 'L', 'XL', 'XXL'] as const;
 export type Size = (typeof SIZES)[number];

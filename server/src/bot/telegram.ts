@@ -1,4 +1,6 @@
-﻿import { env } from '../config/env.js';
+﻿import { readFileSync } from 'node:fs';
+import { env } from '../config/env.js';
+import { resolveBrandingAsset } from '../config/branding.js';
 import { getDb } from '../config/firebase.js';
 import {
   COLLECTIONS,
@@ -21,9 +23,10 @@ import {
 import type { Settings, TshirtType } from '../shared/types.js';
 
 const API = `https://api.telegram.org/bot${env.BOT_TOKEN}`;
+type TgUser = { id: number; username?: string; first_name?: string; last_name?: string };
 type TgMessage = {
   message_id: number;
-  from?: { id: number; username?: string; first_name?: string; last_name?: string };
+  from?: TgUser;
   chat: { id: number };
   text?: string;
   photo?: { file_id: string }[];
@@ -31,7 +34,7 @@ type TgMessage = {
 type Update = {
   update_id: number;
   message?: TgMessage;
-  callback_query?: { id: string; from: { id: number }; data?: string; message?: TgMessage };
+  callback_query?: { id: string; from: TgUser; data?: string; message?: TgMessage };
 };
 type Session = { step: string; data: Record<string, any>; updatedAt: string };
 let offset = 0;
@@ -107,6 +110,60 @@ async function lookupAndSendOrderStatus(chatId: number, userId: number, rawInput
     { reply_markup: POST_ORDER_KEYBOARD },
   );
 }
+export const WELCOME_GREETING = 'Asalamu aleykum warahmatulahi wa barakatuhu';
+
+export function buildWelcomeCaption(): string {
+  return [
+    WELCOME_GREETING,
+    '',
+    'Welcome to Haramaya University Muslim Students Jema’a (HUMSJ).',
+    '',
+    'Use this bot to register your T-shirt order, submit payment proof, and track your order.',
+    '',
+    'Choose a T-shirt design below to begin your registration.',
+  ].join('\n');
+}
+
+async function recordTelegramIdentity(from?: TgUser): Promise<void> {
+  if (!from?.username) return;
+  const normalized = from.username.trim().replace(/^@/, '').toLowerCase();
+  if (!normalized) return;
+  await getDb()
+    .collection(COLLECTIONS.telegramDirectory)
+    .doc(normalized)
+    .set(
+      {
+        telegramId: from.id,
+        username: normalized,
+        firstName: from.first_name ?? null,
+        lastName: from.last_name ?? null,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+}
+
+async function sendWelcomeLogo(chatId: number): Promise<void> {
+  const caption = buildWelcomeCaption();
+  const logoPath = resolveBrandingAsset('humsj-logo.png');
+  if (logoPath) {
+    try {
+      const bytes = readFileSync(logoPath);
+      const form = new FormData();
+      form.append('chat_id', String(chatId));
+      form.append('photo', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), 'humsj-logo.png');
+      form.append('caption', caption);
+      form.append('reply_markup', JSON.stringify({ remove_keyboard: true }));
+      const r = await fetch(`${API}/sendPhoto`, { method: 'POST', body: form });
+      const j = (await r.json().catch(() => ({}))) as { ok?: boolean };
+      if (r.ok && j.ok) return;
+    } catch (err) {
+      console.error('Telegram welcome sendPhoto failed, falling back to text', err);
+    }
+  }
+  await send(chatId, caption, { reply_markup: { remove_keyboard: true } });
+}
+
 async function call(method: string, body: Record<string, unknown> = {}) {
   const r = await fetch(`${API}/${method}`, {
     method: 'POST',
@@ -135,7 +192,10 @@ async function settings(): Promise<Settings> {
   const s = await getDb().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID).get();
   return s.exists ? (s.data() as Settings) : DEFAULT_SETTINGS;
 }
-async function start(m: TgMessage) {
+async function start(m: TgMessage, showWelcome = true) {
+  if (showWelcome) {
+    await sendWelcomeLogo(m.chat.id);
+  }
   const s = await settings();
   if (!isRegistrationOpen(s)) {
     await send(m.chat.id, 'Registration is currently closed. Please check again later.', {
@@ -155,7 +215,7 @@ async function start(m: TgMessage) {
     return;
   }
   await saveSession(m.from!.id, { step: 'fullName', data: {}, updatedAt: '' });
-  await send(m.chat.id, '<b>Welcome to T-shirt Registration!</b>\nChoose your T-shirt design:', {
+  await send(m.chat.id, '<b>T-shirt Registration</b>\nChoose your T-shirt design:', {
     reply_markup: { remove_keyboard: true },
   });
   for (const t of items) {
@@ -186,10 +246,15 @@ async function start(m: TgMessage) {
 }
 async function processMessage(m: TgMessage) {
   if (!m.from) return;
+  void recordTelegramIdentity(m.from).catch(() => {});
   const id = m.from.id;
   const text = m.text?.trim() ?? '';
-  if (text === '/start' || text === 'Order Another') {
-    await start(m);
+  if (text === '/start') {
+    await start(m, true);
+    return;
+  }
+  if (text === 'Order Another') {
+    await start(m, false);
     return;
   }
   if (text === 'Check Status') {
@@ -511,9 +576,15 @@ async function poll() {
         for (const u of updates) {
           offset = u.update_id + 1;
           try {
-            if (u.callback_query) await processCallback(u.callback_query);
-            else if (u.message?.photo) await handlePhoto(u.message);
-            else if (u.message) await processMessage(u.message);
+            if (u.callback_query) {
+              void recordTelegramIdentity(u.callback_query.from).catch(() => {});
+              await processCallback(u.callback_query);
+            } else if (u.message?.photo) {
+              void recordTelegramIdentity(u.message.from).catch(() => {});
+              await handlePhoto(u.message);
+            } else if (u.message) {
+              await processMessage(u.message);
+            }
           } catch (e) {
             console.error('Telegram update failed', e);
             if (u.message)

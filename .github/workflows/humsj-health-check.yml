@@ -1,0 +1,66 @@
+name: HUMSJ Backend Health Check
+
+on:
+  schedule:
+    # Best-effort external heartbeat every 10 minutes (GitHub Actions schedules may be delayed)
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: humsj-backend-health-check
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    name: Send backend heartbeat
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call /api/monitor/heartbeat with retries
+        env:
+          BACKEND_URL: ${{ vars.HUMSJ_BACKEND_URL }}
+          HEALTH_TOKEN: ${{ secrets.HUMSJ_HEALTH_CHECK_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BACKEND_URL}" ]; then
+            echo "Error: Repository variable HUMSJ_BACKEND_URL is not configured."
+            exit 1
+          fi
+          if [ -z "${HEALTH_TOKEN}" ]; then
+            echo "Error: Repository secret HUMSJ_HEALTH_CHECK_TOKEN is not configured."
+            exit 1
+          fi
+
+          TARGET_URL="${BACKEND_URL%/}/api/monitor/heartbeat"
+          MAX_RETRIES=3
+          DELAYS=(10 20 30)
+
+          for attempt in 1 2 3 4; do
+            RESPONSE_FILE="$(mktemp)"
+            HTTP_CODE="$(curl -sS -o "${RESPONSE_FILE}" -w "%{http_code}" \
+              --max-time 20 \
+              -X POST \
+              -H "Authorization: Bearer ${HEALTH_TOKEN}" \
+              -H "Accept: application/json" \
+              "${TARGET_URL}" || echo "000")"
+
+            echo "Attempt ${attempt}/4: HTTP ${HTTP_CODE}"
+            cat "${RESPONSE_FILE}" || true
+            echo ""
+            rm -f "${RESPONSE_FILE}"
+
+            if [ "${HTTP_CODE}" = "200" ]; then
+              echo "Heartbeat succeeded."
+              exit 0
+            fi
+
+            if [ "${attempt}" -le "${MAX_RETRIES}" ]; then
+              WAIT_SEC="${DELAYS[$((attempt - 1))]}"
+              echo "Heartbeat failed; retrying in ${WAIT_SEC}s..."
+              sleep "${WAIT_SEC}"
+            fi
+          done
+
+          echo "Backend health check failed after ${MAX_RETRIES} retries."
+          exit 1

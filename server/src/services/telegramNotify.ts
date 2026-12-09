@@ -5,6 +5,15 @@ export type NotificationResult = { ok: true } | { ok: false; error: string };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export function formatAdminIdentity(admin: {
+  username?: string | null;
+  displayName?: string | null;
+}): string {
+  const cleanUser = admin.username?.trim().replace(/^@/, '');
+  if (cleanUser) return `@${cleanUser}`;
+  return admin.displayName?.trim() || 'HUMSJ Admin';
+}
+
 /**
  * Send a private Telegram HTML message to a user by numeric Telegram ID.
  * Retries once on HTTP 429 rate limits (bounded wait) and never throws.
@@ -73,9 +82,10 @@ export function formatPaymentConfirmedMessage(details: {
   numberOnShirt: number;
   size: string;
   campusLabel: string;
+  confirmedBy?: string;
 }): string {
   return [
-    '<b>Your payment has been successfully confirmed!</b>',
+    '<b>Your payment has been confirmed.</b>',
     '',
     `Customer: ${escapeHtml(details.fullName)}`,
     `Order ID: <code>#${escapeHtml(details.orderId)}</code>`,
@@ -85,30 +95,34 @@ export function formatPaymentConfirmedMessage(details: {
     `Size: ${escapeHtml(details.size)}`,
     `Campus: ${escapeHtml(details.campusLabel)}`,
     'Status: <b>Payment Approved</b>',
+    ...(details.confirmedBy ? [`Confirmed by: ${escapeHtml(details.confirmedBy)}`] : []),
     '',
-    'Please wait for further delivery updates.',
+    'Your order is now approved. Please wait for further delivery updates.',
   ].join('\n');
 }
 
-export function formatDeliveredMessage(orderIds: string[]): string {
+export function formatDeliveredMessage(orderIds: string[], updatedBy?: string): string {
+  const actorLine = updatedBy ? [`Updated by: ${escapeHtml(updatedBy)}`] : [];
   if (orderIds.length <= 1) {
     const id = orderIds[0] ?? '';
     return [
-      '<b>Your T-shirt has been delivered!</b>',
+      '<b>Your T-shirt order has been marked as delivered.</b>',
       '',
       `Order ID: <code>#${escapeHtml(id)}</code>`,
+      ...actorLine,
       '',
-      'Thank you for ordering. We hope you enjoy your T-shirt!',
+      'Thank you for ordering from HUMSJ. We hope you enjoy your T-shirt!',
     ].join('\n');
   }
 
   const lines = orderIds.map((id) => `• <code>#${escapeHtml(id)}</code>`);
   return [
-    '<b>Your T-shirts have been delivered!</b>',
+    '<b>Your T-shirt orders have been marked as delivered.</b>',
     '',
     'Order IDs:',
     ...lines,
+    ...actorLine,
     '',
-    'Thank you for ordering. We hope you enjoy your T-shirts!',
+    'Thank you for ordering from HUMSJ. We hope you enjoy your T-shirts!',
   ].join('\n');
 }

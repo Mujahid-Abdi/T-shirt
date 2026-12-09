@@ -9,7 +9,7 @@
 import { env } from '../config/env.js';
 import { getDb } from '../config/firebase.js';
 import { logger } from '../config/logger.js';
-import { COLLECTIONS, SETTINGS_DOC_ID } from '../shared/constants.js';
+import { COLLECTIONS, SETTINGS_DOC_ID, SUPERADMIN_META_DOC_ID } from '../shared/constants.js';
 import { DEFAULT_SETTINGS } from '../shared/settings.js';
 import type { Admin } from '../shared/types.js';
 import { normalizeTelegramUsername, validatePassword } from '../shared/validators.js';
@@ -32,27 +32,39 @@ async function main() {
   const db = getDb();
   const username = usernameResult.value;
 
-  // 1. Super Admin
-  const adminRef = db.collection(COLLECTIONS.admins).doc(username);
-  const existing = await adminRef.get();
-  if (!existing.exists) {
-    const admin: Admin = {
-      username,
-      passwordHash: await hashPassword(passwordResult.value),
-      role: 'superadmin',
-      active: true,
-      createdAt: new Date().toISOString(),
-    };
-    await adminRef.set(admin);
-    logger.info(`Created Super Admin @${username}`);
+  // 1. Super Admin (respect single-superadmin invariant if ownership was already transferred)
+  const metaRef = db.collection(COLLECTIONS.systemMeta).doc(SUPERADMIN_META_DOC_ID);
+  const existingSuperadmins = await db.collection(COLLECTIONS.admins).where('role', '==', 'superadmin').get();
+  const otherSuperadmin = existingSuperadmins.docs.find((d) => d.id !== username);
+  if (otherSuperadmin) {
+    logger.info(
+      `Super Admin @${otherSuperadmin.id} already exists; skipping @${username} promotion to preserve single superadmin`,
+    );
   } else {
-    const update: Partial<Admin> = { role: 'superadmin', active: true };
-    if (args.has('--reset-password')) {
-      update.passwordHash = await hashPassword(passwordResult.value);
-      logger.info('Super Admin password reset from .env');
+    const adminRef = db.collection(COLLECTIONS.admins).doc(username);
+    const existing = await adminRef.get();
+    if (!existing.exists) {
+      const admin: Admin = {
+        username,
+        passwordHash: await hashPassword(passwordResult.value),
+        role: 'superadmin',
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      await adminRef.set(admin);
+      logger.info(`Created Super Admin @${username}`);
+    } else {
+      const update: Partial<Admin> = { role: 'superadmin', active: true };
+      if (args.has('--reset-password')) {
+        update.passwordHash = await hashPassword(passwordResult.value);
+        logger.info('Super Admin password reset from .env');
+      }
+      await adminRef.update(update);
+      logger.info(`Super Admin @${username} already exists (role/active ensured)`);
     }
-    await adminRef.update(update);
-    logger.info(`Super Admin @${username} already exists (role/active ensured)`);
+    if (!(await metaRef.get()).exists) {
+      await metaRef.set({ username, updatedAt: new Date().toISOString() });
+    }
   }
 
   // 2. Default settings (never overwrite existing values)

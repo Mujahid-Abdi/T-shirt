@@ -11,6 +11,7 @@ const optionalString = z.preprocess(emptyToUndefined, z.string().optional());
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
+  HOST: z.string().default('0.0.0.0'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 
   // Telegram (required from Milestone 5)
@@ -36,6 +37,10 @@ const schema = z.object({
   CLOUDINARY_CLOUD_NAME: optionalString,
   CLOUDINARY_API_KEY: optionalString,
   CLOUDINARY_API_SECRET: optionalString,
+
+  // Monitoring & Deployment
+  HEALTH_CHECK_TOKEN: optionalString,
+  BACKEND_PUBLIC_URL: optionalString,
 
   DASHBOARD_ORIGIN: z.string().default('http://localhost:5173'),
 });

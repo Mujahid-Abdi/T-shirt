@@ -1,33 +1,46 @@
-﻿import { useCallback, useEffect, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Check,
   CircleDollarSign,
   ClipboardList,
   Download,
+  HeartPulse,
   LogOut,
   Menu,
   Package,
+  Pencil,
   Printer,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   Settings,
   ShieldAlert,
   Shirt,
   Truck,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
 import { ApiError, api, fetchBlob, setToken, token } from './api';
+import AdminManager, { type AdminPage } from './AdminManager';
 import ShirtManager from './ShirtManager';
 
-type Tab = 'overview' | 'orders' | 'shirts' | 'payments' | 'settings' | 'users' | 'reset';
-type AdminInfo = { username: string; role: 'superadmin' | 'admin' };
+type Tab = AdminPage | 'admins' | 'reset';
+type AdminInfo = {
+  username: string;
+  role: 'superadmin' | 'admin';
+  permissions: AdminPage[];
+  displayName?: string | null;
+  telegramId?: number | null;
+};
 type Order = {
   id: string;
   telegramId: number;
   tshirtTypeId?: string;
+  tshirtName?: string;
+  tshirtOrder?: number;
   fullName: string;
   phone: string;
   nameOnShirt: string;
@@ -38,8 +51,10 @@ type Order = {
   status: string;
   deliveryStatus?: 'not_delivered' | 'delivered';
   paymentNotificationStatus?: 'pending' | 'sending' | 'sent' | 'failed';
+  paymentNotificationAdmin?: string | null;
   paymentNotificationError?: string | null;
   deliveryNotificationStatus?: 'pending' | 'sending' | 'sent' | 'failed';
+  deliveryNotificationAdmin?: string | null;
   deliveryNotificationError?: string | null;
   paymentSenderName: string;
   paymentMethod?: string;
@@ -71,14 +86,36 @@ type ResetReport = {
   };
   errors: string[];
 };
+type HealthSnapshot = {
+  status: 'healthy' | 'delayed' | 'unreachable' | 'unknown';
+  stale: boolean;
+  statusReason: string;
+  lastSuccessfulCheck: string | null;
+  lastFailedCheck: string | null;
+  responseTimeMs: number | null;
+  monitoringIntervalMinutes: number;
+  delayToleranceMinutes: number;
+  unreachableThresholdMinutes: number;
+  backendUrl: string | null;
+  consecutiveFailures: number;
+  lastErrorCategory: string | null;
+  tokenConfigured: boolean;
+  recentHistory: Array<{
+    checkedAt: string;
+    ok: boolean;
+    responseTimeMs: number;
+    errorCategory: string | null;
+  }>;
+};
 
-const baseTabs: { id: Tab; label: string; icon: typeof Activity }[] = [
+const baseTabs: { id: AdminPage; label: string; icon: typeof Activity }[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'orders', label: 'Orders & Delivery', icon: ClipboardList },
   { id: 'shirts', label: 'T-shirt designs', icon: Shirt },
   { id: 'payments', label: 'Payment accounts', icon: CircleDollarSign },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'users', label: 'Users', icon: Users },
+  { id: 'health', label: 'Backend Health', icon: HeartPulse },
 ];
 
 const money = (v: number | null | undefined) => (v == null ? '—' : `${v.toLocaleString()} ETB`);
@@ -110,10 +147,12 @@ function Login({ onLogin }: { onLogin: (admin: AdminInfo | null) => void }) {
   return (
     <main className="login-wrap">
       <form className="login-card" onSubmit={submit}>
-        <div className="brand-mark"><Shirt size={25} /></div>
-        <p className="eyebrow">T-SHIRT REGISTRATION</p>
-        <h1>Admin workspace</h1>
-        <p className="muted">Sign in to manage registrations, deliveries, and payments.</p>
+        <div className="login-brand">
+          <img className="brand-logo" src="/branding/humsj-logo.webp" alt="HUMSJ Logo" />
+        </div>
+        <p className="eyebrow">HARAMAYA UNIVERSITY MUSLIM STUDENTS JEMA’A</p>
+        <h1>HUMSJ Admin Workspace</h1>
+        <p className="muted">Sign in to manage T-shirt registrations, deliveries, and payments.</p>
         {error && <div className="alert error">{error}</div>}
         <label>
           Telegram username
@@ -135,6 +174,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [loadingData, setLoadingData] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busyId, setBusyId] = useState('');
@@ -146,8 +186,12 @@ export default function App() {
     deliveryStats?: { eligibleNotDelivered: number; delivered: number; totalConfirmed: number };
   } | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [totalMatched, setTotalMatched] = useState(0);
   const [filter, setFilter] = useState('all');
   const [deliveryFilter, setDeliveryFilter] = useState('all');
+  const [shirtFilter, setShirtFilter] = useState('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [shirts, setShirts] = useState<ShirtType[]>([]);
   const [payments, setPayments] = useState<PaymentAccount[]>([]);
   const [settings, setSettings] = useState<{
@@ -168,12 +212,18 @@ export default function App() {
   const [rejectTarget, setRejectTarget] = useState<Order | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
+  const [editOrderTarget, setEditOrderTarget] = useState<Order | null>(null);
+  const [editShirtName, setEditShirtName] = useState('');
+  const [editShirtNumber, setEditShirtNumber] = useState('');
+  const [editShirtSize, setEditShirtSize] = useState('M');
+  const [editOrderConfirmed, setEditOrderConfirmed] = useState(false);
+
   const [bulkPreview, setBulkPreview] = useState<{ eligibleOrders: number; uniqueCustomers: number } | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const [pdfStatus, setPdfStatus] = useState('confirmed');
   const [pdfDelivery, setPdfDelivery] = useState('all');
-  const [pdfShirtId, setPdfShirtId] = useState('all');
+  const [pdfSelectedShirts, setPdfSelectedShirts] = useState<string[]>([]);
   const [pdfIncludePhone, setPdfIncludePhone] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
 
@@ -181,6 +231,7 @@ export default function App() {
   const [resetPhrase, setResetPhrase] = useState('');
   const [resetReport, setResetReport] = useState<ResetReport | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
+  const [healthData, setHealthData] = useState<HealthSnapshot | null>(null);
 
   useEffect(() => {
     if (!logged) {
@@ -195,13 +246,32 @@ export default function App() {
       });
   }, [logged]);
 
-  const tabs = admin?.role === 'superadmin'
-    ? [...baseTabs, { id: 'reset' as Tab, label: 'System Reset', icon: ShieldAlert }]
-    : baseTabs;
+  const tabs = useMemo(() => {
+    if (!admin) return [];
+    const allowed = admin.role === 'superadmin'
+      ? baseTabs
+      : baseTabs.filter(item => admin.permissions.includes(item.id));
+    if (admin.role === 'superadmin') {
+      return [
+        ...allowed,
+        { id: 'admins' as Tab, label: 'Admin Management', icon: UserCog },
+        { id: 'reset' as Tab, label: 'System Reset', icon: ShieldAlert },
+      ];
+    }
+    return allowed;
+  }, [admin]);
+
+  useEffect(() => {
+    if (tabs.length > 0 && !tabs.some(t => t.id === tab)) {
+      setTab(tabs[0].id);
+    }
+  }, [tabs, tab]);
 
   const load = useCallback(async () => {
-    if (!logged) return;
+    if (!logged || !admin) return;
+    if (tabs.length > 0 && !tabs.some(t => t.id === tab)) return;
     setError('');
+    setLoadingData(true);
     try {
       if (tab === 'overview') {
         setStats(await api('/api/admin/dashboard'));
@@ -210,12 +280,15 @@ export default function App() {
         const params = new URLSearchParams();
         if (filter !== 'all') params.set('status', filter);
         if (deliveryFilter !== 'all') params.set('deliveryStatus', deliveryFilter);
+        if (shirtFilter !== 'all') params.set('tshirtTypeId', shirtFilter);
+        if (searchQuery.trim()) params.set('search', searchQuery.trim());
         const q = params.toString() ? `?${params.toString()}` : '';
         const [ordersRes, shirtsRes] = await Promise.all([
-          api<{ orders: Order[] }>(`/api/admin/orders${q}`),
+          api<{ orders: Order[]; totalMatched?: number }>(`/api/admin/orders${q}`),
           api<{ tshirtTypes: ShirtType[] }>('/api/admin/tshirt-types'),
         ]);
         setOrders(ordersRes.orders);
+        setTotalMatched(ordersRes.totalMatched ?? ordersRes.orders.length);
         setShirts(shirtsRes.tshirtTypes);
       }
       if (tab === 'shirts') {
@@ -234,16 +307,32 @@ export default function App() {
         const r = await api<{ users: typeof users }>('/api/admin/users');
         setUsers(r.users);
       }
-      if (tab === 'reset' && admin?.role === 'superadmin') {
+      if (tab === 'health') {
+        const r = await api<{ health: HealthSnapshot }>('/api/admin/monitor/health');
+        setHealthData(r.health);
+      }
+      if (tab === 'reset' && admin.role === 'superadmin') {
         const r = await api<{ preview: ResetPreview }>('/api/admin/system/reset/preview');
         setResetPreview(r.preview);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load data');
+    } finally {
+      setLoadingData(false);
     }
-  }, [logged, tab, filter, deliveryFilter, refresh, admin?.role]);
+  }, [logged, admin, tabs, tab, filter, deliveryFilter, shirtFilter, searchQuery, refresh]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!logged || !admin || tab !== 'health') return;
+    const timer = window.setInterval(() => {
+      void api<{ health: HealthSnapshot }>('/api/admin/monitor/health')
+        .then(r => setHealthData(r.health))
+        .catch(() => {});
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [logged, admin, tab]);
 
   useEffect(() => {
     if (!selectedProof) {
@@ -311,6 +400,33 @@ export default function App() {
     }
   }
 
+  function startEditOrder(o: Order) {
+    setEditOrderTarget(o);
+    setEditShirtName(o.nameOnShirt);
+    setEditShirtNumber(String(o.numberOnShirt));
+    setEditShirtSize(o.size);
+    setEditOrderConfirmed(false);
+  }
+
+  async function submitEditOrder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editOrderTarget || !editOrderConfirmed) return;
+    const res = await act(
+      `/api/admin/orders/${editOrderTarget.id}/details`,
+      'PATCH',
+      {
+        nameOnShirt: editShirtName,
+        numberOnShirt: Number(editShirtNumber),
+        size: editShirtSize,
+      },
+      `Order #${editOrderTarget.id} T-shirt details updated.`,
+    );
+    if (res) {
+      setEditOrderTarget(null);
+      setEditOrderConfirmed(false);
+    }
+  }
+
   async function updateDelivery(order: Order, deliveryStatus: 'delivered' | 'not_delivered') {
     const res = await act(`/api/admin/orders/${order.id}/delivery`, 'PATCH', { deliveryStatus });
     const updated = res?.order as Order | undefined;
@@ -359,22 +475,29 @@ export default function App() {
     }
   }
 
-  async function exportPdf(mode: 'download' | 'print') {
+  async function exportPdf(mode: 'download' | 'print', overrideShirtIds?: string[]) {
     setPdfBusy(true);
     setError('');
     try {
+      const ids = overrideShirtIds ?? pdfSelectedShirts;
       const params = new URLSearchParams({
         includePhone: String(pdfIncludePhone),
         status: pdfStatus,
         deliveryStatus: pdfDelivery,
-        tshirtTypeId: pdfShirtId,
       });
+      if (ids.length === 1) {
+        params.set('tshirtTypeId', ids[0]);
+      } else if (ids.length > 1) {
+        params.set('tshirtTypeIds', ids.join(','));
+      } else {
+        params.set('tshirtTypeId', 'all');
+      }
       const blob = await fetchBlob(`/api/admin/orders/export-pdf?${params.toString()}`);
       const url = URL.createObjectURL(blob);
       if (mode === 'download') {
         const a = document.createElement('a');
         a.href = url;
-        a.download = `tshirt-orders-${new Date().toISOString().slice(0, 10)}.pdf`;
+        a.download = `humsj-orders-${new Date().toISOString().slice(0, 10)}.pdf`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -432,20 +555,57 @@ export default function App() {
     }
   }
 
+  const sortedShirts = useMemo(
+    () => [...shirts].sort((a, b) => (a.order !== b.order ? a.order - b.order : a.name.localeCompare(b.name))),
+    [shirts],
+  );
+
+  const groupedOrders = useMemo(() => {
+    const groups: Array<{ key: string; shirtId: string | null; title: string; displayOrder: number | null; items: Order[] }> = [];
+    const byKey = new Map<string, typeof groups[number]>();
+    for (const o of orders) {
+      const shirt = o.tshirtTypeId ? shirts.find(s => s.id === o.tshirtTypeId) : undefined;
+      const key = shirt ? shirt.id : '__other__';
+      let g = byKey.get(key);
+      if (!g) {
+        g = {
+          key,
+          shirtId: shirt ? shirt.id : null,
+          title: shirt ? shirt.name : o.tshirtName || 'Other / Unlisted Design',
+          displayOrder: shirt ? shirt.order : null,
+          items: [],
+        };
+        byKey.set(key, g);
+        groups.push(g);
+      }
+      g.items.push(o);
+    }
+    return groups;
+  }, [orders, shirts]);
+
   if (!logged) {
     return <Login onLogin={(a) => { setAdmin(a); setLogged(true); }} />;
   }
 
-  const shirtNames = new Map(shirts.map(s => [s.id, s.name]));
+  if (!admin) {
+    return (
+      <main className="login-wrap">
+        <div className="login-card" style={{ textAlign: 'center' }}>
+          <img className="brand-logo" src="/branding/humsj-logo.webp" alt="HUMSJ Logo" />
+          <p className="muted" style={{ marginTop: 12 }}>Loading HUMSJ workspace…</p>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <div className="app-shell">
       {mobileOpen && <div className="sidebar-backdrop" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
       <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
         <div className="side-brand">
-          <div className="brand-mark"><Shirt size={22} /></div>
+          <img className="brand-logo-sm" src="/branding/humsj-logo.webp" alt="HUMSJ Logo" />
           <div>
-            <strong>Campus Tees</strong>
+            <strong>HUMSJ Tees</strong>
             <small>ADMIN CONSOLE</small>
           </div>
           <button type="button" className="icon-btn mobile-close" aria-label="Close navigation" onClick={() => setMobileOpen(false)}>
@@ -469,10 +629,10 @@ export default function App() {
         </nav>
         <div className="side-bottom">
           <div className="admin-chip">
-            <div className="avatar">{(admin?.username?.[0] ?? 'A').toUpperCase()}</div>
+            <div className="avatar">{(admin.username[0] ?? 'A').toUpperCase()}</div>
             <div className="grow">
-              <strong>{admin ? `@${admin.username}` : 'Administrator'}</strong>
-              <small>{admin?.role === 'superadmin' ? 'Super Admin' : 'Signed in'}</small>
+              <strong>@{admin.username}</strong>
+              <small>{admin.role === 'superadmin' ? 'Super Admin' : 'Administrator'}</small>
             </div>
           </div>
           <button type="button" className="nav-item logout" onClick={() => { setToken(null); setLogged(false); }}>
@@ -487,8 +647,8 @@ export default function App() {
             <Menu size={20} />
           </button>
           <div className="grow">
-            <p className="eyebrow">MANAGEMENT</p>
-            <h1>{tabs.find(t => t.id === tab)?.label}</h1>
+            <p className="eyebrow">HUMSJ T-SHIRT SYSTEM</p>
+            <h1>{tabs.find(t => t.id === tab)?.label ?? 'Dashboard'}</h1>
           </div>
           <button type="button" className="refresh-btn" onClick={() => setRefresh(v => v + 1)}>
             <RefreshCw size={16} /> <span>Refresh</span>
@@ -513,7 +673,7 @@ export default function App() {
             <>
               <div className="welcome-row">
                 <div>
-                  <h2>Registration overview</h2>
+                  <h2>HUMSJ Registration Overview</h2>
                   <p className="muted">A live snapshot of T-shirt orders, deliveries, and activity.</p>
                 </div>
                 <span className="live-pill"><i />Connected to API</span>
@@ -539,7 +699,9 @@ export default function App() {
                     <h3>Order payment status</h3>
                     <p className="muted">Current order distribution</p>
                   </div>
-                  <button type="button" className="text-btn" onClick={() => setTab('orders')}>View orders →</button>
+                  {tabs.some(t => t.id === 'orders') && (
+                    <button type="button" className="text-btn" onClick={() => setTab('orders')}>View orders →</button>
+                  )}
                 </div>
                 <div className="status-grid">
                   {Object.entries(stats?.ordersByStatus ?? {}).map(([k, v]) => (
@@ -560,7 +722,9 @@ export default function App() {
                 <div className="panel-head wrap-head">
                   <div>
                     <h2>Export & Print Production PDF</h2>
-                    <p className="muted">Generate a multi-page printable PDF for T-shirt printing.</p>
+                    <p className="muted">
+                      Export all designs grouped by display order, select specific designs, or download each design separately.
+                    </p>
                   </div>
                 </div>
                 <div className="toolbar-grid">
@@ -581,37 +745,103 @@ export default function App() {
                       <option value="delivered">Delivered</option>
                     </select>
                   </label>
-                  <label>
-                    T-shirt design
-                    <select value={pdfShirtId} onChange={e => setPdfShirtId(e.target.value)}>
-                      <option value="all">All designs</option>
-                      {shirts.map(s => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
-                  </label>
                   <label className="check-inline">
                     <input type="checkbox" checked={pdfIncludePhone} onChange={e => setPdfIncludePhone(e.target.checked)} />
                     <span>Include phone numbers</span>
                   </label>
+                  <div className="btn-group">
+                    <button type="button" className="primary" disabled={pdfBusy} onClick={() => void exportPdf('download')}>
+                      <Download size={15} /> {pdfBusy ? 'Generating…' : 'Download PDF'}
+                    </button>
+                    <button type="button" className="small-btn" disabled={pdfBusy} onClick={() => void exportPdf('print')}>
+                      <Printer size={15} /> Print PDF
+                    </button>
+                  </div>
                 </div>
-                <div className="btn-group" style={{ marginTop: 12 }}>
-                  <button type="button" className="primary" disabled={pdfBusy} onClick={() => void exportPdf('download')}>
-                    <Download size={15} /> {pdfBusy ? 'Generating…' : 'Download PDF'}
-                  </button>
-                  <button type="button" className="small-btn" disabled={pdfBusy} onClick={() => void exportPdf('print')}>
-                    <Printer size={15} /> Print PDF
-                  </button>
-                </div>
+
+                {sortedShirts.length > 0 && (
+                  <div style={{ marginTop: 14 }}>
+                    <span className="eyebrow" style={{ display: 'block', marginBottom: 8 }}>
+                      SELECT T-SHIRT DESIGNS FOR COMBINED PDF (LEAVE UNCHECKED FOR ALL IN DISPLAY ORDER) OR DOWNLOAD SEPARATELY
+                    </span>
+                    <div className="perm-grid">
+                      {sortedShirts.map(s => {
+                        const checked = pdfSelectedShirts.includes(s.id);
+                        return (
+                          <div className="design-export-chip" key={s.id}>
+                            <label className="check-inline" style={{ border: 0, padding: 0, minHeight: 'auto' }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setPdfSelectedShirts(
+                                    checked
+                                      ? pdfSelectedShirts.filter(id => id !== s.id)
+                                      : [...pdfSelectedShirts, s.id],
+                                  )
+                                }
+                              />
+                              <span>#{s.order} {s.name}</span>
+                            </label>
+                            <button
+                              type="button"
+                              className="small-btn"
+                              disabled={pdfBusy}
+                              onClick={() => void exportPdf('download', [s.id])}
+                              title={`Download ${s.name} PDF`}
+                            >
+                              <Download size={12} /> PDF
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="panel">
                 <div className="panel-head wrap-head">
                   <div>
-                    <h2>Orders & Delivery</h2>
-                    <p className="muted">Review receipts, approve payments, and manage deliveries.</p>
+                    <h2>Orders & Delivery ({totalMatched})</h2>
+                    <p className="muted">Organized by T-shirt display order. Search by Order ID or phone number.</p>
                   </div>
                   <div className="filter-bar">
+                    <form
+                      className="search-box"
+                      onSubmit={e => {
+                        e.preventDefault();
+                        setSearchQuery(searchInput);
+                      }}
+                    >
+                      <input
+                        aria-label="Search by Order ID or phone number"
+                        value={searchInput}
+                        onChange={e => setSearchInput(e.target.value)}
+                        placeholder="Search Order ID or phone…"
+                      />
+                      <button type="submit" className="small-btn" aria-label="Search">
+                        <Search size={13} />
+                      </button>
+                      {(searchInput || searchQuery) && (
+                        <button
+                          type="button"
+                          className="small-btn"
+                          onClick={() => {
+                            setSearchInput('');
+                            setSearchQuery('');
+                          }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </form>
+                    <select aria-label="Filter by T-shirt design" value={shirtFilter} onChange={e => setShirtFilter(e.target.value)}>
+                      <option value="all">All designs</option>
+                      {sortedShirts.map(s => (
+                        <option key={s.id} value={s.id}>#{s.order} {s.name}</option>
+                      ))}
+                    </select>
                     <select aria-label="Filter by payment status" value={filter} onChange={e => setFilter(e.target.value)}>
                       <option value="all">All payment statuses</option>
                       <option value="awaiting_confirmation">Awaiting confirmation</option>
@@ -630,140 +860,181 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Customer & Order ID</th>
-                        <th>T-shirt</th>
-                        <th>Campus</th>
-                        <th>Payment</th>
-                        <th>Status & Notify</th>
-                        <th>Delivery</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {orders.map(o => {
-                        const isDelivered = o.deliveryStatus === 'delivered';
-                        const designName = o.tshirtTypeId ? shirtNames.get(o.tshirtTypeId) : undefined;
-                        return (
-                          <tr key={o.id}>
-                            <td>
-                              <strong>{o.fullName}</strong>
-                              <small>{o.phone}</small>
-                              <small>Telegram ID: {o.telegramId}</small>
-                              <small className="mono-id">#{o.id}</small>
-                            </td>
-                            <td>
-                              <strong>{o.nameOnShirt}</strong>
-                              <small>#{o.numberOnShirt} · {o.size}</small>
-                              {designName && <small>{designName}</small>}
-                            </td>
-                            <td>{o.campus === 'Other' ? o.campusOther : o.campus}</td>
-                            <td>
-                              {o.paymentMethod || '—'}
-                              <small>{o.paymentSenderName}</small>
-                              {o.price != null && <small>{money(o.price)}</small>}
-                            </td>
-                            <td>
-                              <span className={`badge ${o.status}`}>{o.status.replaceAll('_', ' ')}</span>
-                              {o.status === 'confirmed' && (
-                                <div className="notify-line">
-                                  <small>
-                                    Notify: {o.paymentNotificationStatus === 'sent' ? 'Sent' : o.paymentNotificationStatus === 'sending' ? 'Sending' : o.paymentNotificationStatus === 'failed' ? 'Failed' : 'Pending'}
-                                  </small>
-                                  {o.paymentNotificationStatus !== 'sent' && (
-                                    <button
-                                      type="button"
-                                      className="small-btn"
-                                      disabled={!!busyId}
-                                      onClick={() => void act(`/api/admin/orders/${o.id}/retry-payment-notification`, 'POST', undefined, `Payment notification retried for #${o.id}.`)}
-                                    >
-                                      <Send size={12} /> Retry
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td>
-                              <span className={`badge ${isDelivered ? 'delivered' : 'not_delivered'}`}>
-                                {isDelivered ? 'Delivered' : 'Not Delivered'}
-                              </span>
-                              {isDelivered && (
-                                <div className="notify-line">
-                                  <small>
-                                    Notify: {o.deliveryNotificationStatus === 'sent' ? 'Sent' : o.deliveryNotificationStatus === 'sending' ? 'Sending' : o.deliveryNotificationStatus === 'failed' ? 'Failed' : 'Pending'}
-                                  </small>
-                                  {o.deliveryNotificationStatus !== 'sent' && (
-                                    <button
-                                      type="button"
-                                      className="small-btn"
-                                      disabled={!!busyId}
-                                      onClick={() => void act(`/api/admin/orders/${o.id}/retry-delivery-notification`, 'POST', undefined, `Delivery notification retried for #${o.id}.`)}
-                                    >
-                                      <Send size={12} /> Retry
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td>
-                              <div className="action-row">
-                                <button type="button" className="small-btn" onClick={() => setSelectedProof(o.id)}>Receipt</button>
-                                {o.status === 'awaiting_confirmation' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="small-btn success"
-                                      disabled={!!busyId}
-                                      aria-label={`Confirm ${o.fullName}`}
-                                      onClick={() => void confirmOrder(o.id)}
-                                    >
-                                      <Check size={14} /> Confirm
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="small-btn danger"
-                                      disabled={!!busyId}
-                                      aria-label={`Reject ${o.fullName}`}
-                                      onClick={() => { setRejectTarget(o); setRejectReason(''); }}
-                                    >
-                                      <X size={14} /> Reject
-                                    </button>
-                                  </>
-                                )}
-                                {o.status === 'confirmed' && !isDelivered && (
-                                  <button
-                                    type="button"
-                                    className="small-btn success"
-                                    disabled={!!busyId}
-                                    onClick={() => void updateDelivery(o, 'delivered')}
-                                  >
-                                    <Truck size={13} /> Mark Delivered
-                                  </button>
-                                )}
-                                {o.status === 'confirmed' && isDelivered && (
-                                  <button
-                                    type="button"
-                                    className="small-btn"
-                                    disabled={!!busyId}
-                                    onClick={() => void updateDelivery(o, 'not_delivered')}
-                                  >
-                                    <RotateCcw size={13} /> Revert
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                      {orders.length === 0 && (
-                        <tr><td colSpan={7} className="empty">No orders found for this filter.</td></tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                {loadingData && orders.length === 0 ? (
+                  <div className="empty-state">
+                    <img className="brand-logo-sm" src="/branding/humsj-logo.webp" alt="HUMSJ Logo" />
+                    <p className="muted">Loading orders…</p>
+                  </div>
+                ) : groupedOrders.length === 0 ? (
+                  <div className="empty-state">
+                    <img className="brand-logo-sm" src="/branding/humsj-logo.webp" alt="HUMSJ Logo" />
+                    <p className="empty" style={{ padding: 10 }}>
+                      {searchQuery
+                        ? `No orders matched "${searchQuery}" with the active filters.`
+                        : 'No orders found for this filter.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="stack-gap">
+                    {groupedOrders.map(group => (
+                      <div className="order-group" key={group.key}>
+                        <div className="group-header">
+                          <div>
+                            <strong>
+                              {group.displayOrder != null ? `Display Order #${group.displayOrder} — ` : ''}
+                              {group.title}
+                            </strong>
+                            <small className="muted">{group.items.length} {group.items.length === 1 ? 'order' : 'orders'}</small>
+                          </div>
+                          {group.shirtId && (
+                            <button
+                              type="button"
+                              className="small-btn"
+                              disabled={pdfBusy}
+                              onClick={() => void exportPdf('download', [group.shirtId!])}
+                            >
+                              <Download size={12} /> Export {group.title} PDF
+                            </button>
+                          )}
+                        </div>
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Customer & Order ID</th>
+                                <th>T-shirt Details</th>
+                                <th>Campus</th>
+                                <th>Payment</th>
+                                <th>Status & Notify</th>
+                                <th>Delivery</th>
+                                <th>Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {group.items.map(o => {
+                                const isDelivered = o.deliveryStatus === 'delivered';
+                                return (
+                                  <tr key={o.id}>
+                                    <td>
+                                      <strong>{o.fullName}</strong>
+                                      <small>{o.phone}</small>
+                                      <small>Telegram ID: {o.telegramId}</small>
+                                      <small className="mono-id">#{o.id}</small>
+                                    </td>
+                                    <td>
+                                      <strong>{o.nameOnShirt}</strong>
+                                      <small>#{o.numberOnShirt} · {o.size}</small>
+                                    </td>
+                                    <td>{o.campus === 'Other' ? o.campusOther : o.campus}</td>
+                                    <td>
+                                      {o.paymentMethod || '—'}
+                                      <small>{o.paymentSenderName}</small>
+                                      {o.price != null && <small>{money(o.price)}</small>}
+                                    </td>
+                                    <td>
+                                      <span className={`badge ${o.status}`}>{o.status.replaceAll('_', ' ')}</span>
+                                      {o.status === 'confirmed' && (
+                                        <div className="notify-line">
+                                          <small>
+                                            Notify: {o.paymentNotificationStatus === 'sent' ? 'Sent' : o.paymentNotificationStatus === 'sending' ? 'Sending' : o.paymentNotificationStatus === 'failed' ? 'Failed' : 'Pending'}
+                                            {o.paymentNotificationAdmin ? ` (${o.paymentNotificationAdmin})` : ''}
+                                          </small>
+                                          {o.paymentNotificationStatus !== 'sent' && (
+                                            <button
+                                              type="button"
+                                              className="small-btn"
+                                              disabled={!!busyId}
+                                              onClick={() => void act(`/api/admin/orders/${o.id}/retry-payment-notification`, 'POST', undefined, `Payment notification retried for #${o.id}.`)}
+                                            >
+                                              <Send size={12} /> Retry
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td>
+                                      <span className={`badge ${isDelivered ? 'delivered' : 'not_delivered'}`}>
+                                        {isDelivered ? 'Delivered' : 'Not Delivered'}
+                                      </span>
+                                      {isDelivered && (
+                                        <div className="notify-line">
+                                          <small>
+                                            Notify: {o.deliveryNotificationStatus === 'sent' ? 'Sent' : o.deliveryNotificationStatus === 'sending' ? 'Sending' : o.deliveryNotificationStatus === 'failed' ? 'Failed' : 'Pending'}
+                                            {o.deliveryNotificationAdmin ? ` (${o.deliveryNotificationAdmin})` : ''}
+                                          </small>
+                                          {o.deliveryNotificationStatus !== 'sent' && (
+                                            <button
+                                              type="button"
+                                              className="small-btn"
+                                              disabled={!!busyId}
+                                              onClick={() => void act(`/api/admin/orders/${o.id}/retry-delivery-notification`, 'POST', undefined, `Delivery notification retried for #${o.id}.`)}
+                                            >
+                                              <Send size={12} /> Retry
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td>
+                                      <div className="action-row">
+                                        <button type="button" className="small-btn" onClick={() => setSelectedProof(o.id)}>Receipt</button>
+                                        <button type="button" className="small-btn" onClick={() => startEditOrder(o)}>
+                                          <Pencil size={12} /> Edit Order
+                                        </button>
+                                        {o.status === 'awaiting_confirmation' && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              className="small-btn success"
+                                              disabled={!!busyId}
+                                              aria-label={`Confirm ${o.fullName}`}
+                                              onClick={() => void confirmOrder(o.id)}
+                                            >
+                                              <Check size={14} /> Confirm
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="small-btn danger"
+                                              disabled={!!busyId}
+                                              aria-label={`Reject ${o.fullName}`}
+                                              onClick={() => { setRejectTarget(o); setRejectReason(''); }}
+                                            >
+                                              <X size={14} /> Reject
+                                            </button>
+                                          </>
+                                        )}
+                                        {o.status === 'confirmed' && !isDelivered && (
+                                          <button
+                                            type="button"
+                                            className="small-btn success"
+                                            disabled={!!busyId}
+                                            onClick={() => void updateDelivery(o, 'delivered')}
+                                          >
+                                            <Truck size={13} /> Mark Delivered
+                                          </button>
+                                        )}
+                                        {o.status === 'confirmed' && isDelivered && (
+                                          <button
+                                            type="button"
+                                            className="small-btn"
+                                            disabled={!!busyId}
+                                            onClick={() => void updateDelivery(o, 'not_delivered')}
+                                          >
+                                            <RotateCcw size={13} /> Revert
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -915,7 +1186,141 @@ export default function App() {
             </div>
           )}
 
-          {tab === 'reset' && admin?.role === 'superadmin' && (
+          {tab === 'admins' && admin.role === 'superadmin' && (
+            <AdminManager
+              currentUsername={admin.username}
+              onOwnershipTransferred={() => {
+                setToken(null);
+                setLogged(false);
+              }}
+            />
+          )}
+
+          {tab === 'health' && (
+            <div className="stack-gap">
+              {!healthData ? (
+                <div className="panel empty-state">
+                  <img className="brand-logo-sm" src="/branding/humsj-logo.webp" alt="HUMSJ Logo" />
+                  <p className="muted">Loading backend health telemetry…</p>
+                </div>
+              ) : (
+                <>
+                  <div className="panel">
+                    <div className="panel-head wrap-head">
+                      <div>
+                        <h2>Backend Health Monitor</h2>
+                        <p className="muted">{healthData.statusReason}</p>
+                      </div>
+                      <span className={`badge health-${healthData.status}`}>
+                        {healthData.status === 'unknown'
+                          ? 'Awaiting first heartbeat'
+                          : healthData.stale
+                            ? `${healthData.status} (stale)`
+                            : healthData.status}
+                      </span>
+                    </div>
+
+                    {!healthData.tokenConfigured && (
+                      <div className="alert warning">
+                        <span>
+                          <strong>Heartbeat token not configured:</strong> Set <code>HEALTH_CHECK_TOKEN</code> on the backend and <code>HUMSJ_HEALTH_CHECK_TOKEN</code> in GitHub Actions Secrets to enable external heartbeat monitoring.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="stat-grid">
+                      <div className="stat-card">
+                        <p>Last successful check</p>
+                        <strong className="health-val">
+                          {healthData.lastSuccessfulCheck
+                            ? new Date(healthData.lastSuccessfulCheck).toLocaleString()
+                            : 'Never'}
+                        </strong>
+                      </div>
+                      <div className="stat-card">
+                        <p>Last failed check</p>
+                        <strong className="health-val">
+                          {healthData.lastFailedCheck
+                            ? new Date(healthData.lastFailedCheck).toLocaleString()
+                            : 'None'}
+                        </strong>
+                      </div>
+                      <div className="stat-card">
+                        <p>Last response time</p>
+                        <strong className="health-val">
+                          {healthData.responseTimeMs != null ? `${healthData.responseTimeMs} ms` : '—'}
+                        </strong>
+                      </div>
+                      <div className="stat-card">
+                        <p>Consecutive failures</p>
+                        <strong className="health-val">{healthData.consecutiveFailures}</strong>
+                      </div>
+                      <div className="stat-card">
+                        <p>Monitoring interval</p>
+                        <strong className="health-val">Every {healthData.monitoringIntervalMinutes} min</strong>
+                        <small className="muted">
+                          Delayed &gt; {healthData.monitoringIntervalMinutes + healthData.delayToleranceMinutes}m · Unreachable &gt; {healthData.unreachableThresholdMinutes}m
+                        </small>
+                      </div>
+                    </div>
+
+                    <div className="health-meta">
+                      <div>
+                        <span className="eyebrow">BACKEND URL</span>
+                        <div className="mono-id">{healthData.backendUrl || 'Not configured (set BACKEND_PUBLIC_URL)'}</div>
+                      </div>
+                      <div>
+                        <span className="eyebrow">LAST ERROR CATEGORY</span>
+                        <div className="mono-id">{healthData.lastErrorCategory || 'None'}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="panel">
+                    <div className="panel-head wrap-head">
+                      <div>
+                        <h3>Recent monitoring history</h3>
+                        <p className="muted">Polls automatically every 30 seconds while this page is open.</p>
+                      </div>
+                    </div>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Checked at</th>
+                            <th>Result</th>
+                            <th>Response time</th>
+                            <th>Error category</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {healthData.recentHistory.map((item, idx) => (
+                            <tr key={`${item.checkedAt}-${idx}`}>
+                              <td>{new Date(item.checkedAt).toLocaleString()}</td>
+                              <td>
+                                <span className={`badge ${item.ok ? 'confirmed' : 'rejected'}`}>
+                                  {item.ok ? 'Success' : 'Failed'}
+                                </span>
+                              </td>
+                              <td>{item.responseTimeMs} ms</td>
+                              <td className="mono-id">{item.errorCategory || '—'}</td>
+                            </tr>
+                          ))}
+                          {healthData.recentHistory.length === 0 && (
+                            <tr>
+                              <td colSpan={4} className="empty">No heartbeat checks recorded yet.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === 'reset' && admin.role === 'superadmin' && (
             <div className="panel reset-panel">
               <div className="panel-head wrap-head">
                 <div>
@@ -1024,6 +1429,64 @@ export default function App() {
             <div className="btn-group">
               <button type="submit" className="danger-solid" disabled={!!busyId}>Reject order</button>
               <button type="button" className="small-btn" onClick={() => setRejectTarget(null)}>Cancel</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editOrderTarget && (
+        <div className="modal-backdrop" onClick={() => setEditOrderTarget(null)}>
+          <form className="proof-modal form-panel" onClick={e => e.stopPropagation()} onSubmit={submitEditOrder}>
+            <div className="panel-head">
+              <h3>Edit T-shirt details (#{editOrderTarget.id})</h3>
+              <button type="button" className="icon-btn" aria-label="Close edit order dialog" onClick={() => setEditOrderTarget(null)}><X size={18} /></button>
+            </div>
+            <p className="muted">
+              Only the printed name, shirt number, and size can be edited. Customer info, payment status, and delivery status remain unchanged.
+            </p>
+            <label>
+              Name on T-shirt
+              <input
+                required
+                value={editShirtName}
+                onChange={e => { setEditShirtName(e.target.value); setEditOrderConfirmed(false); }}
+              />
+            </label>
+            <label>
+              Number on T-shirt
+              <input
+                type="number"
+                min="0"
+                required
+                value={editShirtNumber}
+                onChange={e => { setEditShirtNumber(e.target.value); setEditOrderConfirmed(false); }}
+              />
+            </label>
+            <label>
+              Size
+              <select
+                value={editShirtSize}
+                onChange={e => { setEditShirtSize(e.target.value); setEditOrderConfirmed(false); }}
+              >
+                <option value="M">M</option>
+                <option value="L">L</option>
+                <option value="XL">XL</option>
+                <option value="XXL">XXL</option>
+              </select>
+            </label>
+            <label className="check-inline">
+              <input
+                type="checkbox"
+                checked={editOrderConfirmed}
+                onChange={e => setEditOrderConfirmed(e.target.checked)}
+              />
+              <span>Confirm updating these T-shirt details (recorded in audit log)</span>
+            </label>
+            <div className="btn-group">
+              <button type="submit" className="primary" disabled={!!busyId || !editOrderConfirmed}>
+                Save T-shirt details
+              </button>
+              <button type="button" className="small-btn" onClick={() => setEditOrderTarget(null)}>Cancel</button>
             </div>
           </form>
         </div>

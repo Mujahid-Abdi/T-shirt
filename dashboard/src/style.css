@@ -124,14 +124,14 @@ button {
 }
 
 .nav-item.active {
-  box-shadow: inset 3px 0 #45bd8e;
+  box-shadow: inset 3px 0 #16a6b6;
 }
 
 .nav-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #48c795;
+  background: #20b8c9;
   margin-left: auto;
 }
 
@@ -266,8 +266,8 @@ button {
 }
 
 .live-pill {
-  background: #e8f7f0;
-  color: #18805b;
+  background: #e6f4f6;
+  color: #087e8b;
   border-radius: 30px;
   padding: 7px 11px;
   font-size: 11px;
@@ -279,7 +279,7 @@ button {
   display: inline-block;
   width: 6px;
   height: 6px;
-  background: #20a16f;
+  background: #087e8b;
   border-radius: 50%;
   margin-right: 6px;
 }
@@ -307,8 +307,8 @@ button {
 .stat-icon {
   width: 36px;
   height: 36px;
-  background: #edf7f3;
-  color: #23815f;
+  background: #e6f4f6;
+  color: #087e8b;
   border-radius: 10px;
   display: grid;
   place-items: center;
@@ -344,7 +344,7 @@ button {
 .text-btn {
   border: 0;
   background: none;
-  color: #17815c;
+  color: #087e8b;
   font-size: 12px;
   font-weight: 700;
 }
@@ -438,7 +438,7 @@ button {
 .check-inline input {
   width: 16px !important;
   height: 16px;
-  accent-color: #16815c;
+  accent-color: #087e8b;
   margin: 0;
 }
 
@@ -713,8 +713,8 @@ select {
 .login-card input:focus,
 .settings-grid input:focus,
 select:focus {
-  border-color: #6ebc9c;
-  box-shadow: 0 0 0 3px #e8f6ef;
+  border-color: #16a6b6;
+  box-shadow: 0 0 0 3px #e6f4f6;
 }
 
 .primary,
@@ -733,11 +733,11 @@ select:focus {
 }
 
 .primary {
-  background: #167b59;
+  background: #087e8b;
 }
 
 .primary:hover {
-  background: #116b4d;
+  background: #066470;
 }
 
 .danger-solid {
@@ -792,7 +792,7 @@ select:focus {
 }
 
 .toggle-line input {
-  accent-color: #16815c;
+  accent-color: #087e8b;
   width: 18px;
   height: 18px;
   flex: none;
@@ -840,7 +840,7 @@ select:focus {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: radial-gradient(ellipse at 15% 10%, #e5f4ec, transparent 42%), #f5f7fb;
+  background: radial-gradient(ellipse at 15% 10%, #e1f3f5, transparent 45%), #f5f7fb;
 }
 
 .login-card {
@@ -852,13 +852,152 @@ select:focus {
   box-shadow: 0 20px 70px #17243a10;
 }
 
-.login-card .brand-mark {
-  margin-bottom: 22px;
+.login-brand {
+  display: flex;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.brand-logo {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  border-radius: 50%;
+  background: white;
+  border: 1px solid #d9ebee;
+}
+
+.brand-logo-sm {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 50%;
+  background: white;
+  flex: none;
 }
 
 .login-card .eyebrow {
   margin: 0 0 8px;
-  color: #21815f;
+  color: #087e8b;
+}
+
+.stack-gap {
+  display: grid;
+  gap: 16px;
+}
+
+.perm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.design-export-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #dfe5ec;
+  border-radius: 8px;
+  background: #fafcfd;
+  min-width: 0;
+}
+
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.search-box input {
+  min-width: 120px;
+}
+
+.order-group {
+  border: 1px solid #edf0f4;
+  border-radius: 11px;
+  overflow: hidden;
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: #f0f8f9;
+  border-bottom: 1px solid #dcecef;
+}
+
+.group-header strong {
+  color: #075f69;
+  font-size: 13px;
+}
+
+.secret-banner {
+  border-color: #087e8b;
+  background: #f2fafb;
+}
+
+.secret-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px;
+  background: white;
+  border: 1px solid #cde4e7;
+  border-radius: 9px;
+}
+
+.secret-box code {
+  font-size: 15px;
+  font-weight: 700;
+  color: #101827;
+}
+
+.badge.health-healthy {
+  background: #e7f6ee;
+  color: #18805b;
+}
+
+.badge.health-delayed {
+  background: #fff5df;
+  color: #a16a0c;
+}
+
+.badge.health-unreachable {
+  background: #fff0f0;
+  color: #c85b5b;
+}
+
+.badge.health-unknown {
+  background: #edf3ff;
+  color: #4d6eae;
+}
+
+.health-val {
+  font-size: 16px !important;
+  overflow-wrap: anywhere;
+}
+
+.health-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding-top: 8px;
+}
+
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 26px 12px;
 }
 
 .login-card h1 {
@@ -1022,7 +1161,8 @@ select:focus {
 }
 
 @media (max-width: 600px) {
-  .toolbar-grid {
+  .toolbar-grid,
+  .health-meta {
     grid-template-columns: 1fr;
   }
 
@@ -1079,6 +1219,15 @@ select:focus {
 
   .login-card {
     padding: 22px 18px;
+  }
+
+  .perm-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .search-box {
+    width: 100%;
+    flex-basis: 100%;
   }
 
   .design-row .row-actions,
