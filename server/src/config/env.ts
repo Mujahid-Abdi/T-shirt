@@ -32,6 +32,11 @@ const schema = z.object({
   FIREBASE_PRIVATE_KEY: optionalString,
   FIREBASE_STORAGE_BUCKET: optionalString,
 
+  // Cloudinary (for T-shirt design image uploads)
+  CLOUDINARY_CLOUD_NAME: optionalString,
+  CLOUDINARY_API_KEY: optionalString,
+  CLOUDINARY_API_SECRET: optionalString,
+
   DASHBOARD_ORIGIN: z.string().default('http://localhost:5173'),
 });
 

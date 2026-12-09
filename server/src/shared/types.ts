@@ -1,4 +1,4 @@
-import type { AdminRole, OrderStatus, Size } from './constants.js';
+import type { AdminRole, DeliveryStatus, OrderStatus, Size } from './constants.js';
 
 /** Admin-configurable limits for the text printed on the T-shirt. */
 export interface ShirtLimits {
@@ -50,6 +50,17 @@ export interface Order {
   confirmedAt: string | null;
   rejectedBy: string | null;
   rejectedAt: string | null;
+  deliveryStatus?: DeliveryStatus;
+  deliveryStatusUpdatedAt?: string | null;
+  deliveryStatusUpdatedBy?: string | null;
+  paymentNotificationStatus?: 'pending' | 'sending' | 'sent' | 'failed';
+  paymentNotificationSentAt?: string | null;
+  paymentNotificationSendingAt?: string | null;
+  paymentNotificationError?: string | null;
+  deliveryNotificationStatus?: 'pending' | 'sending' | 'sent' | 'failed';
+  deliveryNotificationSentAt?: string | null;
+  deliveryNotificationSendingAt?: string | null;
+  deliveryNotificationError?: string | null;
   createdAt: string;
   updatedAt: string;
 }

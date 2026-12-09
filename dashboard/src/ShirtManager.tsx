@@ -68,7 +68,7 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
 
   const picker = (m: 'upload' | 'url', setM: (v: 'upload' | 'url') => void, url: string, setUrl: (v: string) => void, f: File | null, setF: (v: File | null) => void) => (
     <>
-      <div style={{ display: 'flex', gap: 8, margin: '8px 0' }}>
+      <div className="btn-group">
         <button type="button" className={m === 'upload' ? 'primary' : 'small-btn'} onClick={() => setM('upload')}>Upload image</button>
         <button type="button" className={m === 'url' ? 'primary' : 'small-btn'} onClick={() => setM('url')}>Use image URL</button>
       </div>
@@ -76,8 +76,8 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
         <input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => setF(e.target.files?.[0] ?? null)} />
         {f && <small>{f.name} · {(f.size / 1024 / 1024).toFixed(2)} MB</small>}
       </label> : <label>Image URL<input type="url" value={url} onChange={e => setUrl(e.target.value)} placeholder="https://example.com/design.jpg" /></label>}
-      {m === 'url' && url && <img src={url} alt="Image preview" style={{ width: 140, maxHeight: 160, objectFit: 'contain', marginTop: 8 }} />}
-      {m === 'upload' && f && <img src={URL.createObjectURL(f)} alt="Selected image preview" style={{ width: 140, maxHeight: 160, objectFit: 'contain', marginTop: 8 }} />}
+      {m === 'url' && url && <img className="preview-thumb" src={url} alt="Image preview" />}
+      {m === 'upload' && f && <img className="preview-thumb" src={URL.createObjectURL(f)} alt="Selected image preview" />}
     </>
   );
 
@@ -88,9 +88,11 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
       <div className="design-list">{shirts.map(s => <div className="design-row" key={s.id}>
         <img src={s.imageUrl} alt={s.name} />
         <div className="grow"><strong>{s.name}</strong><small>{money(s.price)} · Order {s.order}</small><small>{s.active ? 'Active' : 'Inactive'}</small></div>
-        <button className="small-btn" disabled={busy} onClick={() => void action(s, 'toggle')}>{s.active ? 'Disable' : 'Enable'}</button>
-        <button className="small-btn" disabled={busy} onClick={() => startEdit(s)}>Edit</button>
-        <button className="small-btn danger" disabled={busy} onClick={() => void action(s, 'delete')}>Delete</button>
+        <div className="row-actions">
+          <button className="small-btn" disabled={busy} onClick={() => void action(s, 'toggle')}>{s.active ? 'Disable' : 'Enable'}</button>
+          <button className="small-btn" disabled={busy} onClick={() => startEdit(s)}>Edit</button>
+          <button className="small-btn danger" disabled={busy} onClick={() => void action(s, 'delete')}>Delete</button>
+        </div>
       </div>)}</div>
       {editing && <form className="form-panel" style={{ marginTop: 18 }} onSubmit={saveEdit}>
         <h3>Edit {editing.name}</h3>
@@ -98,8 +100,10 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
         {picker(editMode, setEditMode, editUrl, setEditUrl, editFile, setEditFile)}
         <label>Price (ETB)<input type="number" min="0" value={editPrice} onChange={e => setEditPrice(e.target.value)} placeholder="Use default price" /></label>
         <label>Display order<input type="number" min="0" value={editOrder} onChange={e => setEditOrder(e.target.value)} /></label>
-        <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
-        <button type="button" className="small-btn" onClick={() => setEditing(null)}>Cancel</button>
+        <div className="btn-group">
+          <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+          <button type="button" className="small-btn" onClick={() => setEditing(null)}>Cancel</button>
+        </div>
       </form>}
     </div>
     <form className="panel form-panel" onSubmit={create}>

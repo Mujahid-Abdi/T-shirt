@@ -28,6 +28,9 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+export const DELIVERY_STATUSES = ['not_delivered', 'delivered'] as const;
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
 export const ADMIN_ROLES = ['superadmin', 'admin'] as const;
 export type AdminRole = (typeof ADMIN_ROLES)[number];
 
