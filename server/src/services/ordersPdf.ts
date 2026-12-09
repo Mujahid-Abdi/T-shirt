@@ -8,6 +8,7 @@ export interface PdfOrderRow {
   nameOnShirt: string;
   size: string;
   numberOnShirt: number;
+  price?: number | null;
   phone: string;
 }
 
@@ -28,7 +29,7 @@ export interface OrdersPdfOptions {
 }
 
 interface ColumnDef {
-  key: 'serial' | 'nameOnShirt' | 'size' | 'numberOnShirt' | 'phone';
+  key: 'serial' | 'nameOnShirt' | 'size' | 'numberOnShirt' | 'price' | 'phone';
   label: string;
   width: number;
   align?: 'left' | 'center' | 'right';
@@ -114,17 +115,19 @@ export async function buildOrdersPdf(options: OrdersPdfOptions): Promise<Buffer>
 
   const columns: ColumnDef[] = options.includePhone
     ? [
-        { key: 'serial', label: '#', width: 38, align: 'center' },
-        { key: 'nameOnShirt', label: 'Name on T-shirt', width: 205, align: 'left' },
-        { key: 'size', label: 'Size', width: 62, align: 'center' },
-        { key: 'numberOnShirt', label: 'Number', width: 75, align: 'center' },
-        { key: 'phone', label: 'Phone Number', width: usableWidth - 380, align: 'left' },
+        { key: 'serial', label: '#', width: 34, align: 'center' },
+        { key: 'nameOnShirt', label: 'Name on T-shirt', width: 175, align: 'left' },
+        { key: 'size', label: 'Size', width: 48, align: 'center' },
+        { key: 'numberOnShirt', label: 'Number', width: 58, align: 'center' },
+        { key: 'price', label: 'Price', width: 82, align: 'right' },
+        { key: 'phone', label: 'Phone Number', width: usableWidth - 397, align: 'left' },
       ]
     : [
-        { key: 'serial', label: '#', width: 45, align: 'center' },
-        { key: 'nameOnShirt', label: 'Name on T-shirt', width: 295, align: 'left' },
-        { key: 'size', label: 'Size', width: 85, align: 'center' },
-        { key: 'numberOnShirt', label: 'Number', width: usableWidth - 425, align: 'center' },
+        { key: 'serial', label: '#', width: 38, align: 'center' },
+        { key: 'nameOnShirt', label: 'Name on T-shirt', width: 245, align: 'left' },
+        { key: 'size', label: 'Size', width: 55, align: 'center' },
+        { key: 'numberOnShirt', label: 'Number', width: 65, align: 'center' },
+        { key: 'price', label: 'Price', width: usableWidth - 403, align: 'right' },
       ];
 
   const drawHeader = (startY: number): number => {
@@ -232,7 +235,11 @@ export async function buildOrdersPdf(options: OrdersPdfOptions): Promise<Buffer>
               ? String(row.serial)
               : col.key === 'numberOnShirt'
                 ? String(row.numberOnShirt)
-                : row[col.key] || '-';
+                : col.key === 'price'
+                  ? row.price != null
+                    ? `${row.price.toLocaleString()} ETB`
+                    : 'Not recorded'
+                  : row[col.key] || '-';
           doc.text(value, x + 6, y + 6, {
             width: col.width - 12,
             align: col.align ?? 'left',

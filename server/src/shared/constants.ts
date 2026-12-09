@@ -22,7 +22,7 @@ export const SUPERADMIN_META_DOC_ID = 'superadmin';
 /** Dedicated Firestore health monitor document lives at systemMeta/healthMonitor */
 export const HEALTH_MONITOR_DOC_ID = 'healthMonitor';
 
-export const ADMIN_PAGES = ['overview', 'orders', 'shirts', 'payments', 'settings', 'users', 'health'] as const;
+export const ADMIN_PAGES = ['overview', 'orders', 'shirts', 'pricing', 'payments', 'settings', 'users', 'health'] as const;
 export type AdminPage = (typeof ADMIN_PAGES)[number];
 
 export const SIZES = ['M', 'L', 'XL', 'XXL'] as const;

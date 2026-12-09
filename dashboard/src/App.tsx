@@ -18,6 +18,8 @@ import {
   Settings,
   ShieldAlert,
   Shirt,
+  Tag,
+  Trash2,
   Truck,
   UserCog,
   Users,
@@ -25,6 +27,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api, fetchBlob, setToken, token } from './api';
 import AdminManager, { type AdminPage } from './AdminManager';
+import PricingManager from './PricingManager';
 import ShirtManager from './ShirtManager';
 
 type Tab = AdminPage | 'admins' | 'reset';
@@ -62,7 +65,16 @@ type Order = {
   rejectionReason?: string | null;
   createdAt: string;
 };
-type ShirtType = { id: string; name: string; imageUrl: string; price: number | null; active: boolean; order: number };
+type ShirtType = {
+  id: string;
+  name: string;
+  imageUrl: string;
+  price: number | null;
+  pricingMode?: 'default' | 'custom';
+  effectivePrice?: number | null;
+  active: boolean;
+  order: number;
+};
 type PaymentAccount = { id: string; method: string; accountNumber: string; holderName: string; active: boolean; order: number };
 type ResetPreview = {
   users: number;
@@ -112,6 +124,7 @@ const baseTabs: { id: AdminPage; label: string; icon: typeof Activity }[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'orders', label: 'Orders & Delivery', icon: ClipboardList },
   { id: 'shirts', label: 'T-shirt designs', icon: Shirt },
+  { id: 'pricing', label: 'Pricing', icon: Tag },
   { id: 'payments', label: 'Payment accounts', icon: CircleDollarSign },
   { id: 'settings', label: 'Settings', icon: Settings },
   { id: 'users', label: 'Users', icon: Users },
@@ -220,6 +233,12 @@ export default function App() {
 
   const [bulkPreview, setBulkPreview] = useState<{ eligibleOrders: number; uniqueCustomers: number } | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<Order | null>(null);
+  const [clearAllPreview, setClearAllPreview] = useState<{ totalOrders: number; inProgress: boolean } | null>(null);
+  const [clearAllPhrase, setClearAllPhrase] = useState('');
+  const [clearAllBusy, setClearAllBusy] = useState(false);
+  const [clearAllReport, setClearAllReport] = useState<{ deletedOrders: number; errors: string[] } | null>(null);
 
   const [pdfStatus, setPdfStatus] = useState('confirmed');
   const [pdfDelivery, setPdfDelivery] = useState('all');
@@ -472,6 +491,58 @@ export default function App() {
       setError(e instanceof Error ? e.message : 'Bulk delivery failed');
     } finally {
       setBulkBusy(false);
+    }
+  }
+
+  async function confirmDeleteOrder() {
+    if (!deleteTarget) return;
+    const id = deleteTarget.id;
+    const ok = await act(`/api/admin/orders/${id}`, 'DELETE', undefined, `Order #${id} was deleted.`);
+    if (ok) {
+      setDeleteTarget(null);
+    }
+  }
+
+  async function openClearAllModal() {
+    setError('');
+    setNotice('');
+    setClearAllReport(null);
+    setClearAllPhrase('');
+    try {
+      const preview = await api<{ totalOrders: number; inProgress: boolean }>('/api/admin/orders/clear-all/preview');
+      setClearAllPreview(preview);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load order deletion preview');
+    }
+  }
+
+  async function runClearAllOrders(e: React.FormEvent) {
+    e.preventDefault();
+    setClearAllBusy(true);
+    setError('');
+    setNotice('');
+    setClearAllReport(null);
+    try {
+      const res = await api<{ ok: boolean; report: { deletedOrders: number; errors: string[] } }>(
+        '/api/admin/orders/clear-all',
+        {
+          method: 'POST',
+          body: JSON.stringify({ confirmation: clearAllPhrase }),
+        },
+      );
+      setClearAllReport(res.report);
+      setClearAllPhrase('');
+      setClearAllPreview({ totalOrders: 0, inProgress: false });
+      setNotice(`Cleared ${res.report.deletedOrders} order(s). Users, T-shirt designs, pricing, and settings were preserved.`);
+      setRefresh(v => v + 1);
+    } catch (e) {
+      if (e instanceof ApiError && e.data.report && typeof e.data.report === 'object') {
+        setClearAllReport(e.data.report as { deletedOrders: number; errors: string[] });
+      }
+      setError(e instanceof Error ? e.message : 'Clear all orders failed');
+      setRefresh(v => v + 1);
+    } finally {
+      setClearAllBusy(false);
     }
   }
 
@@ -857,6 +928,11 @@ export default function App() {
                     <button type="button" className="primary" onClick={() => void openBulkPreview()}>
                       <Truck size={15} /> Mark All Eligible Delivered & Notify
                     </button>
+                    {admin.role === 'superadmin' && (
+                      <button type="button" className="small-btn danger" onClick={() => void openClearAllModal()}>
+                        <Trash2 size={14} /> Clear All Orders
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -929,7 +1005,7 @@ export default function App() {
                                     <td>
                                       {o.paymentMethod || '—'}
                                       <small>{o.paymentSenderName}</small>
-                                      {o.price != null && <small>{money(o.price)}</small>}
+                                      <small>{o.price != null ? money(o.price) : 'No historical price'}</small>
                                     </td>
                                     <td>
                                       <span className={`badge ${o.status}`}>{o.status.replaceAll('_', ' ')}</span>
@@ -1023,6 +1099,14 @@ export default function App() {
                                             <RotateCcw size={13} /> Revert
                                           </button>
                                         )}
+                                        <button
+                                          type="button"
+                                          className="small-btn danger"
+                                          disabled={!!busyId}
+                                          onClick={() => setDeleteTarget(o)}
+                                        >
+                                          <Trash2 size={12} /> Delete
+                                        </button>
                                       </div>
                                     </td>
                                   </tr>
@@ -1040,6 +1124,8 @@ export default function App() {
           )}
 
           {tab === 'shirts' && <ShirtManager shirts={shirts} onChanged={() => setRefresh(v => v + 1)} />}
+
+          {tab === 'pricing' && <PricingManager onChanged={() => setRefresh(v => v + 1)} />}
 
           {tab === 'payments' && (
             <div className="two-col">
@@ -1509,6 +1595,91 @@ export default function App() {
               <button type="button" className="small-btn" disabled={bulkBusy} onClick={() => setBulkPreview(null)}>Cancel</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="modal-backdrop" onClick={() => !busyId && setDeleteTarget(null)}>
+          <div className="proof-modal form-panel" onClick={e => e.stopPropagation()}>
+            <div className="panel-head">
+              <h3>Delete Order #{deleteTarget.id}?</h3>
+              <button type="button" className="icon-btn" aria-label="Close delete confirmation" disabled={!!busyId} onClick={() => setDeleteTarget(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="alert warning">
+              <span>
+                Only this order record will be permanently deleted. Customer profile, T-shirt designs, pricing, and system settings remain untouched. No Telegram notification is sent.
+              </span>
+            </div>
+            <p className="muted">
+              <strong>Order ID:</strong> <span className="mono-id">#{deleteTarget.id}</span><br />
+              <strong>Customer:</strong> {deleteTarget.fullName} ({deleteTarget.phone})<br />
+              <strong>T-shirt:</strong> {deleteTarget.tshirtName || '—'} · {deleteTarget.nameOnShirt} (#{deleteTarget.numberOnShirt}, {deleteTarget.size})<br />
+              <strong>Saved price:</strong> {deleteTarget.price != null ? money(deleteTarget.price) : 'No historical price'}
+            </p>
+            <div className="btn-group">
+              <button type="button" className="danger-solid" disabled={!!busyId} onClick={() => void confirmDeleteOrder()}>
+                {busyId ? 'Deleting…' : 'Delete Order'}
+              </button>
+              <button type="button" className="small-btn" disabled={!!busyId} onClick={() => setDeleteTarget(null)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {clearAllPreview && admin.role === 'superadmin' && (
+        <div className="modal-backdrop" onClick={() => !clearAllBusy && setClearAllPreview(null)}>
+          <form className="proof-modal form-panel" onClick={e => e.stopPropagation()} onSubmit={runClearAllOrders}>
+            <div className="panel-head">
+              <h3>Clear All Orders (Superadmin Only)</h3>
+              <button type="button" className="icon-btn" aria-label="Close clear all orders dialog" disabled={clearAllBusy} onClick={() => setClearAllPreview(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="alert warning">
+              <span>
+                <strong>Warning:</strong> This permanently deletes <strong>{clearAllPreview.totalOrders}</strong> order(s) from the orders collection. Users, admins, T-shirt types, pricing, payment accounts, settings, sessions, health logs, and Cloudinary images will NOT be deleted, and no Telegram messages will be sent.
+              </span>
+            </div>
+            {clearAllPreview.inProgress && (
+              <div className="alert error">
+                <span>Another Clear All Orders operation is currently running.</span>
+              </div>
+            )}
+            <label>
+              Type <code>DELETE ALL ORDERS</code> to confirm
+              <input
+                value={clearAllPhrase}
+                onChange={e => setClearAllPhrase(e.target.value)}
+                placeholder="DELETE ALL ORDERS"
+                autoComplete="off"
+                required
+              />
+            </label>
+            {clearAllReport && (
+              <div className={`alert ${clearAllReport.errors.length > 0 ? 'error' : 'success'}`} style={{ display: 'block' }}>
+                <div><strong>Deleted orders:</strong> {clearAllReport.deletedOrders}</div>
+                {clearAllReport.errors.length > 0 && (
+                  <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                    {clearAllReport.errors.map((errMsg, idx) => <li key={idx}>{errMsg}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
+            <div className="btn-group">
+              <button
+                type="submit"
+                className="danger-solid"
+                disabled={clearAllBusy || clearAllPreview.inProgress || clearAllPhrase.trim() !== 'DELETE ALL ORDERS'}
+              >
+                {clearAllBusy ? 'Deleting all orders…' : 'Confirm Clear All Orders'}
+              </button>
+              <button type="button" className="small-btn" disabled={clearAllBusy} onClick={() => setClearAllPreview(null)}>
+                Close
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

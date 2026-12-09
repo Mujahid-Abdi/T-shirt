@@ -1,11 +1,21 @@
 ﻿import { useState } from 'react';
 import { api, uploadShirtImage } from './api';
 
-type ShirtType = { id: string; name: string; imageUrl: string; price: number | null; active: boolean; order: number };
+type ShirtType = {
+  id: string;
+  name: string;
+  imageUrl: string;
+  price: number | null;
+  pricingMode?: 'default' | 'custom';
+  effectivePrice?: number | null;
+  active: boolean;
+  order: number;
+};
 
 export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[]; onChanged: () => void }) {
   const [name, setName] = useState('');
   const [imageUrl, setImageUrl] = useState('');
+  const [pricingMode, setPricingMode] = useState<'default' | 'custom'>('default');
   const [price, setPrice] = useState('');
   const [order, setOrder] = useState('0');
   const [mode, setMode] = useState<'upload' | 'url'>('upload');
@@ -13,13 +23,28 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
   const [editing, setEditing] = useState<ShirtType | null>(null);
   const [editName, setEditName] = useState('');
   const [editUrl, setEditUrl] = useState('');
+  const [editPricingMode, setEditPricingMode] = useState<'default' | 'custom'>('default');
   const [editPrice, setEditPrice] = useState('');
   const [editOrder, setEditOrder] = useState('0');
   const [editMode, setEditMode] = useState<'upload' | 'url'>('url');
   const [editFile, setEditFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const money = (v: number | null) => v == null ? 'Default price' : `${v.toLocaleString()} ETB`;
+
+  const describePrice = (s: ShirtType) => {
+    const modeLabel = (s.pricingMode ?? (s.price == null ? 'default' : 'custom')) === 'custom' ? 'Custom' : 'Default';
+    const eff = s.effectivePrice !== undefined ? s.effectivePrice : s.price;
+    return eff == null ? `${modeLabel} (No default set)` : `${eff.toLocaleString()} ETB (${modeLabel})`;
+  };
+
+  function resolveFormPrice(pm: 'default' | 'custom', raw: string): { pricingMode: 'default' | 'custom'; price: number | null } {
+    if (pm === 'default') return { pricingMode: 'default', price: null };
+    const n = Number(raw.trim());
+    if (!raw.trim() || !Number.isFinite(n) || n <= 0 || n > 100_000) {
+      throw new Error('Custom price must be between 1 and 100,000 ETB.');
+    }
+    return { pricingMode: 'custom', price: Math.round(n * 100) / 100 };
+  }
 
   async function create(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setError('');
@@ -28,14 +53,21 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
         ? file ? await uploadShirtImage(file) : (() => { throw new Error('Select an image file.'); })()
         : imageUrl.trim();
       if (!/^https:\/\/.+/i.test(finalUrl)) throw new Error('Enter a valid HTTPS image URL.');
-      await api('/api/admin/tshirt-types', { method: 'POST', body: JSON.stringify({ name, imageUrl: finalUrl, price: price.trim() ? Number(price) : null, active: true, order: Number(order) }) });
-      setName(''); setImageUrl(''); setPrice(''); setOrder('0'); setFile(null); onChanged();
+      const p = resolveFormPrice(pricingMode, price);
+      await api('/api/admin/tshirt-types', {
+        method: 'POST',
+        body: JSON.stringify({ name, imageUrl: finalUrl, price: p.price, pricingMode: p.pricingMode, active: true, order: Number(order) }),
+      });
+      setName(''); setImageUrl(''); setPricingMode('default'); setPrice(''); setOrder('0'); setFile(null); onChanged();
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not add design'); }
     finally { setBusy(false); }
   }
 
   function startEdit(s: ShirtType) {
-    setEditing(s); setEditName(s.name); setEditUrl(s.imageUrl); setEditPrice(s.price == null ? '' : String(s.price));
+    const pm = s.pricingMode ?? (s.price == null ? 'default' : 'custom');
+    setEditing(s); setEditName(s.name); setEditUrl(s.imageUrl);
+    setEditPricingMode(pm);
+    setEditPrice(s.price == null ? '' : String(s.price));
     setEditOrder(String(s.order)); setEditMode('url'); setEditFile(null); setError('');
   }
 
@@ -46,10 +78,14 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
         ? editFile ? await uploadShirtImage(editFile) : (() => { throw new Error('Select an image file.'); })()
         : editUrl.trim();
       if (!/^https:\/\/.+/i.test(finalUrl)) throw new Error('Enter a valid HTTPS image URL.');
-      await api(`/api/admin/tshirt-types/${editing.id}`, { method: 'PATCH', body: JSON.stringify({
-        name: editName, imageUrl: finalUrl, price: editPrice.trim() ? Number(editPrice) : null,
-        active: editing.active, order: Number(editOrder),
-      }) });
+      const p = resolveFormPrice(editPricingMode, editPrice);
+      await api(`/api/admin/tshirt-types/${editing.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editName, imageUrl: finalUrl, price: p.price, pricingMode: p.pricingMode,
+          active: editing.active, order: Number(editOrder),
+        }),
+      });
       setEditing(null); onChanged();
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not update design'); }
     finally { setBusy(false); }
@@ -81,13 +117,31 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
     </>
   );
 
+  const pricingFields = (pm: 'default' | 'custom', setPm: (v: 'default' | 'custom') => void, val: string, setVal: (v: string) => void) => (
+    <>
+      <label>
+        Pricing mode
+        <select value={pm} onChange={e => setPm(e.target.value === 'custom' ? 'custom' : 'default')}>
+          <option value="default">Use global default price</option>
+          <option value="custom">Use custom individual price</option>
+        </select>
+      </label>
+      {pm === 'custom' && (
+        <label>
+          Custom price (ETB)
+          <input type="number" min="1" max="100000" step="0.01" required value={val} onChange={e => setVal(e.target.value)} placeholder="e.g. 650" />
+        </label>
+      )}
+    </>
+  );
+
   return <div className="two-col">
     <div className="panel">
       <div className="panel-head"><div><h2>T-shirt designs</h2><p className="muted">Designs shown to users in Telegram.</p></div></div>
       {error && <div className="alert error">{error}</div>}
       <div className="design-list">{shirts.map(s => <div className="design-row" key={s.id}>
         <img src={s.imageUrl} alt={s.name} />
-        <div className="grow"><strong>{s.name}</strong><small>{money(s.price)} · Order {s.order}</small><small>{s.active ? 'Active' : 'Inactive'}</small></div>
+        <div className="grow"><strong>{s.name}</strong><small>{describePrice(s)} · Order {s.order}</small><small>{s.active ? 'Active' : 'Inactive'}</small></div>
         <div className="row-actions">
           <button className="small-btn" disabled={busy} onClick={() => void action(s, 'toggle')}>{s.active ? 'Disable' : 'Enable'}</button>
           <button className="small-btn" disabled={busy} onClick={() => startEdit(s)}>Edit</button>
@@ -98,7 +152,7 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
         <h3>Edit {editing.name}</h3>
         <label>Design name<input required value={editName} onChange={e => setEditName(e.target.value)} /></label>
         {picker(editMode, setEditMode, editUrl, setEditUrl, editFile, setEditFile)}
-        <label>Price (ETB)<input type="number" min="0" value={editPrice} onChange={e => setEditPrice(e.target.value)} placeholder="Use default price" /></label>
+        {pricingFields(editPricingMode, setEditPricingMode, editPrice, setEditPrice)}
         <label>Display order<input type="number" min="0" value={editOrder} onChange={e => setEditOrder(e.target.value)} /></label>
         <div className="btn-group">
           <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
@@ -110,7 +164,7 @@ export default function ShirtManager({ shirts, onChanged }: { shirts: ShirtType[
       <h3>Add a design</h3>
       <label>Design name<input required value={name} onChange={e => setName(e.target.value)} /></label>
       {picker(mode, setMode, imageUrl, setImageUrl, file, setFile)}
-      <label>Price (ETB)<input type="number" min="0" value={price} onChange={e => setPrice(e.target.value)} placeholder="Use default price" /></label>
+      {pricingFields(pricingMode, setPricingMode, price, setPrice)}
       <label>Display order<input type="number" min="0" value={order} onChange={e => setOrder(e.target.value)} /></label>
       <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Add design'}</button>
     </form>

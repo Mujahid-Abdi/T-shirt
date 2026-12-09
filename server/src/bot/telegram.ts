@@ -21,6 +21,7 @@ import {
   escapeHtml,
 } from '../shared/validators.js';
 import type { Settings, TshirtType } from '../shared/types.js';
+import { getEffectiveShirtPrice } from '../shared/pricing.js';
 
 const API = `https://api.telegram.org/bot${env.BOT_TOKEN}`;
 type TgUser = { id: number; username?: string; first_name?: string; last_name?: string };
@@ -57,6 +58,30 @@ export function isLookupRateLimited(userId: number, now = Date.now()): boolean {
   recent.push(now);
   lookupHistory.set(userId, recent);
   return false;
+}
+
+export function formatPaymentInstructionMessage(details: {
+  tshirtName?: string | null;
+  price?: number | null;
+  method: string;
+  accountNumber: string;
+  holderName: string;
+}): string {
+  const priceLine =
+    typeof details.price === 'number' && Number.isFinite(details.price)
+      ? `Price: <b>${details.price.toLocaleString()} ETB</b>`
+      : 'Price: Not set';
+  return [
+    '<b>Payment details</b>',
+    `Your selected T-shirt: ${escapeHtml(details.tshirtName || 'T-shirt')}`,
+    priceLine,
+    '',
+    `Method: ${escapeHtml(details.method)}`,
+    `Account name: ${escapeHtml(details.holderName)}`,
+    `Account number: <code>${escapeHtml(details.accountNumber)}</code>`,
+    '',
+    'Please transfer the exact amount, then enter the payer’s full name (you will upload the payment screenshot next).',
+  ].join('\n');
 }
 
 export function formatTrackingMessage(
@@ -219,7 +244,8 @@ async function start(m: TgMessage, showWelcome = true) {
     reply_markup: { remove_keyboard: true },
   });
   for (const t of items) {
-    const price = t.price == null ? '' : `\nPrice: ${t.price} ETB`;
+    const effective = getEffectiveShirtPrice(t, s.price);
+    const price = effective == null ? '' : `\nPrice: ${effective.toLocaleString()} ETB`;
     try {
       await call('sendPhoto', {
         chat_id: m.chat.id,
@@ -244,7 +270,7 @@ async function start(m: TgMessage, showWelcome = true) {
     }
   }
 }
-async function processMessage(m: TgMessage) {
+export async function processMessage(m: TgMessage) {
   if (!m.from) return;
   void recordTelegramIdentity(m.from).catch(() => {});
   const id = m.from.id;
@@ -444,7 +470,7 @@ async function askSize(chatId: number) {
     },
   });
 }
-async function processCallback(c: NonNullable<Update['callback_query']>) {
+export async function processCallback(c: NonNullable<Update['callback_query']>) {
   if (!c.message || !c.data) return;
   const id = c.from.id;
   const s = await getSession(id);
@@ -461,7 +487,10 @@ async function processCallback(c: NonNullable<Update['callback_query']>) {
     s.data.tshirtTypeId = shirtId;
     s.data.tshirtName = shirt.get('name');
     const cfg = await settings();
-    s.data.price = shirt.get('price') ?? cfg.price;
+    s.data.price = getEffectiveShirtPrice(
+      { price: shirt.get('price') ?? null, pricingMode: shirt.get('pricingMode') },
+      cfg.price,
+    );
     s.step = 'fullName';
     await saveSession(id, s);
     await send(c.message.chat.id, 'Enter your full name (as used for registration).');
@@ -472,21 +501,53 @@ async function processCallback(c: NonNullable<Update['callback_query']>) {
       await send(c.message.chat.id, 'That payment account is unavailable. Please contact support.');
       return;
     }
+    if (s.data.price === undefined && s.data.tshirtTypeId) {
+      const [shirtSnap, cfg] = await Promise.all([
+        getDb().collection(COLLECTIONS.tshirtTypes).doc(String(s.data.tshirtTypeId)).get(),
+        settings(),
+      ]);
+      s.data.price = shirtSnap.exists
+        ? getEffectiveShirtPrice(
+            { price: shirtSnap.get('price') ?? null, pricingMode: shirtSnap.get('pricingMode') },
+            cfg.price,
+          )
+        : (cfg.price ?? null);
+    }
     s.data.paymentAccountId = accountId;
     s.data.paymentMethod = a.get('method');
     s.step = 'paymentSender';
     await saveSession(id, s);
     await send(
       c.message.chat.id,
-      `<b>Payment details</b>\nMethod: ${escapeHtml(a.get('method'))}\nAccount: <code>${escapeHtml(a.get('accountNumber'))}</code>\nAccount holder: ${escapeHtml(a.get('holderName'))}\n\nAfter paying, enter the payer's full name.`,
+      formatPaymentInstructionMessage({
+        tshirtName: s.data.tshirtName,
+        price: s.data.price ?? null,
+        method: String(a.get('method') ?? ''),
+        accountNumber: String(a.get('accountNumber') ?? ''),
+        holderName: String(a.get('holderName') ?? ''),
+      }),
     );
   }
   await call('answerCallbackQuery', { callback_query_id: c.id });
 }
-async function finishOrder(m: TgMessage, s: Session, fileId: string) {
+export async function finishOrder(m: TgMessage, s: Session, fileId: string) {
   const id = m.from!.id;
   const now = new Date().toISOString();
   const orderRef = getDb().collection(COLLECTIONS.orders).doc();
+  let snapshotPrice: number | null =
+    typeof s.data.price === 'number' && Number.isFinite(s.data.price) ? s.data.price : null;
+  if (s.data.price === undefined && s.data.tshirtTypeId) {
+    const [shirtSnap, cfg] = await Promise.all([
+      getDb().collection(COLLECTIONS.tshirtTypes).doc(String(s.data.tshirtTypeId)).get(),
+      settings(),
+    ]);
+    snapshotPrice = shirtSnap.exists
+      ? getEffectiveShirtPrice(
+          { price: shirtSnap.get('price') ?? null, pricingMode: shirtSnap.get('pricingMode') },
+          cfg.price,
+        )
+      : (cfg.price ?? null);
+  }
   const order = {
     id: orderRef.id,
     telegramId: id,
@@ -514,7 +575,7 @@ async function finishOrder(m: TgMessage, s: Session, fileId: string) {
     updatedAt: now,
     paymentMethod: s.data.paymentMethod,
     paymentAccountId: s.data.paymentAccountId,
-    price: s.data.price ?? null,
+    price: snapshotPrice,
     telegramUsername: m.from?.username ?? null,
   };
   await getDb().runTransaction(async (tx) => {

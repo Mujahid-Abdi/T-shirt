@@ -16,8 +16,9 @@ import {
   type DeliveryStatus,
   type OrderStatus,
 } from '../shared/constants.js';
-import type { Settings } from '../shared/types.js';
+import type { PricingMode, Settings, TshirtType } from '../shared/types.js';
 import { DEFAULT_SETTINGS } from '../shared/settings.js';
+import { validatePositivePrice, withComputedPricing } from '../shared/pricing.js';
 import { assertTransition, isReviewable } from '../shared/status.js';
 import { requireAnyPage, requireAuth, requirePage, requireSuperAdmin } from '../services/auth.js';
 import { recordAuditLog } from '../services/audit.js';
@@ -44,6 +45,8 @@ const normalizeDelivery = (value: unknown): DeliveryStatus =>
   value === 'delivered' ? 'delivered' : 'not_delivered';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export const NOTIFICATION_LEASE_MS = 60_000;
+export const CLEAR_ALL_ORDERS_PHRASE = 'DELETE ALL ORDERS';
+let clearAllOrdersRunning = false;
 
 export function matchesOrderSearch(
   order: { id: string; phone?: unknown },
@@ -90,8 +93,11 @@ publicRouter.get('/public/config', async (_req, res, next) => {
       db().collection(COLLECTIONS.tshirtTypes).where('active', '==', true).get(),
       db().collection(COLLECTIONS.paymentAccounts).where('active', '==', true).get(),
     ]);
-    const s = settings.exists ? settings.data() : DEFAULT_SETTINGS;
-    res.json({ settings: s, tshirtTypes: shirts.docs.map(d => ({ id: d.id, ...d.data() })).sort((a: any,b: any) => a.order-b.order), paymentAccounts: accounts.docs.map(d => ({ id: d.id, method: d.get('method'), accountNumber: d.get('accountNumber'), holderName: d.get('holderName'), order: d.get('order') })).sort((a:any,b:any)=>a.order-b.order), sizes: SIZES, campuses: CAMPUSES });
+    const s = (settings.exists ? settings.data() : DEFAULT_SETTINGS) as Settings;
+    const tshirtTypes = shirts.docs
+      .map(d => withComputedPricing({ ...(d.data() as Omit<TshirtType, 'id'>), id: d.id }, s))
+      .sort((a, b) => a.order - b.order);
+    res.json({ settings: s, tshirtTypes, paymentAccounts: accounts.docs.map(d => ({ id: d.id, method: d.get('method'), accountNumber: d.get('accountNumber'), holderName: d.get('holderName'), order: d.get('order') })).sort((a:any,b:any)=>a.order-b.order), sizes: SIZES, campuses: CAMPUSES });
   } catch (e) { next(e); }
 });
 
@@ -437,6 +443,7 @@ adminRouter.get('/orders/export-pdf', requirePage('orders'), async (req, res, ne
         nameOnShirt: String(r.nameOnShirt ?? ''),
         size: String(r.size ?? ''),
         numberOnShirt: Number(r.numberOnShirt ?? 0),
+        price: typeof r.price === 'number' && Number.isFinite(r.price) ? r.price : null,
         phone: String(r.phone ?? ''),
       }));
 
@@ -492,6 +499,64 @@ adminRouter.get('/orders/export-pdf', requirePage('orders'), async (req, res, ne
     res.send(pdf);
   } catch (e) { next(e); }
 });
+adminRouter.get('/orders/clear-all/preview', requireSuperAdmin, async (_req, res, next) => {
+  try {
+    const agg = await db().collection(COLLECTIONS.orders).count().get();
+    res.json({ totalOrders: agg.data().count, inProgress: clearAllOrdersRunning });
+  } catch (e) { next(e); }
+});
+adminRouter.post('/orders/clear-all', requireSuperAdmin, async (req, res, next) => {
+  try {
+    const input = z.object({ confirmation: z.string() }).strict().safeParse(req.body);
+    if (!input.success || input.data.confirmation.trim() !== CLEAR_ALL_ORDERS_PHRASE) {
+      return res.status(400).json({
+        error: `Type the exact confirmation phrase "${CLEAR_ALL_ORDERS_PHRASE}" to clear all orders.`,
+      });
+    }
+    if (clearAllOrdersRunning) {
+      return res.status(409).json({ error: 'A Clear All Orders operation is already in progress.' });
+    }
+
+    clearAllOrdersRunning = true;
+    let deletedOrders = 0;
+    const errors: string[] = [];
+
+    try {
+      while (true) {
+        const snap = await db().collection(COLLECTIONS.orders).limit(400).get();
+        if (snap.empty) break;
+        const batch = db().batch();
+        for (const d of snap.docs) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
+        deletedOrders += snap.size;
+      }
+    } catch (err) {
+      errors.push(
+        `Failed while deleting orders: ${err instanceof Error ? err.message : 'unknown error'}`,
+      );
+    } finally {
+      clearAllOrdersRunning = false;
+    }
+
+    await recordAuditLog({
+      action: 'orders_cleared_all',
+      actor: req.admin!.username,
+      actorRole: req.admin!.role,
+      targetId: COLLECTIONS.orders,
+      details: { deletedOrders, errorsCount: errors.length },
+    }).catch(() => {});
+
+    if (errors.length > 0) {
+      return res.status(500).json({
+        error: 'Clear all orders completed with errors.',
+        report: { deletedOrders, errors },
+      });
+    }
+    res.json({ ok: true, report: { deletedOrders, errors: [] } });
+  } catch (e) { next(e); }
+});
 adminRouter.get('/orders/:id/payment-proof', requirePage('orders'), async (req,res,next) => {
   try {
     const order = await db().collection(COLLECTIONS.orders).doc(req.params.id).get();
@@ -511,6 +576,38 @@ adminRouter.get('/orders/:id/payment-proof', requirePage('orders'), async (req,r
   } catch (e) { next(e); }
 });
 adminRouter.get('/orders/:id', requirePage('orders'), async (req,res,next) => { try { const d=await db().collection(COLLECTIONS.orders).doc(req.params.id).get(); if(!d.exists)return res.status(404).json({error:'Order not found'}); res.json({order:{id:d.id,...d.data()}}); } catch(e){next(e);} });
+adminRouter.delete('/orders/:id', requirePage('orders'), async (req, res, next) => {
+  try {
+    const ref = db().collection(COLLECTIONS.orders).doc(req.params.id);
+    const auditRef = db().collection(COLLECTIONS.auditLogs).doc();
+
+    await db().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw Object.assign(new Error('Order not found'), { status: 404 });
+      const data = snap.data()!;
+      const now = iso();
+      tx.delete(ref);
+      tx.set(auditRef, {
+        action: 'order_deleted',
+        actor: req.admin!.username,
+        actorRole: req.admin!.role,
+        targetId: ref.id,
+        details: {
+          orderId: ref.id,
+          status: data.status ?? null,
+          deliveryStatus: normalizeDelivery(data.deliveryStatus),
+        },
+        createdAt: now,
+      });
+    });
+
+    res.json({ ok: true, deletedOrderId: ref.id });
+  } catch (e: unknown) {
+    const err = e as { status?: number; message?: string };
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(e);
+  }
+});
 adminRouter.patch('/orders/:id/details', requirePage('orders'), async (req, res, next) => {
   try {
     const input = z
@@ -851,16 +948,204 @@ adminRouter.post('/orders/:id/retry-delivery-notification', requirePage('orders'
     next(e);
   }
 });
-adminRouter.get('/tshirt-types', requireAnyPage(['orders', 'shirts']), async (_req,res,next)=>{try{const s=await db().collection(COLLECTIONS.tshirtTypes).orderBy('order').get();res.json({tshirtTypes:s.docs.map(d=>({id:d.id,...d.data()}))});}catch(e){next(e);}});
-adminRouter.post('/tshirt-types', requirePage('shirts'), async (req,res,next)=>{try{const v=z.object({name:z.string().min(1).max(80),imageUrl:z.string().url(),price:z.number().nonnegative().nullable().optional(),active:z.boolean().default(true),order:z.number().int().nonnegative().default(0)}).safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.flatten()});const ref=await db().collection(COLLECTIONS.tshirtTypes).add({...v.data,price:v.data.price??null,createdAt:iso(),updatedAt:iso()});res.status(201).json({id:ref.id,...v.data});}catch(e){next(e);}});
-adminRouter.patch('/tshirt-types/:id', requirePage('shirts'), async (req,res,next)=>{try{const v=z.object({name:z.string().min(1).max(80).optional(),imageUrl:z.string().url().optional(),price:z.number().nonnegative().nullable().optional(),active:z.boolean().optional(),order:z.number().int().nonnegative().optional()}).safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.flatten()});const ref=db().collection(COLLECTIONS.tshirtTypes).doc(req.params.id);if(!(await ref.get()).exists)return res.status(404).json({error:'T-shirt type not found'});await ref.update({...v.data,updatedAt:iso()});res.json({ok:true});}catch(e){next(e);}});
+adminRouter.get('/tshirt-types', requireAnyPage(['orders', 'shirts', 'pricing']), async (_req,res,next)=>{
+  try{
+    const [s, settingsSnap] = await Promise.all([
+      db().collection(COLLECTIONS.tshirtTypes).orderBy('order').get(),
+      db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID).get(),
+    ]);
+    const cfg = (settingsSnap.exists ? settingsSnap.data() : DEFAULT_SETTINGS) as Settings;
+    res.json({
+      tshirtTypes: s.docs.map(d => withComputedPricing({ ...(d.data() as Omit<TshirtType, 'id'>), id: d.id }, cfg)),
+    });
+  }catch(e){next(e);}
+});
+adminRouter.post('/tshirt-types', requirePage('shirts'), async (req,res,next)=>{
+  try{
+    const v=z.object({
+      name:z.string().min(1).max(80),
+      imageUrl:z.string().url(),
+      price:z.union([z.number(), z.string()]).nullable().optional(),
+      pricingMode:z.enum(['default', 'custom']).optional(),
+      active:z.boolean().default(true),
+      order:z.number().int().nonnegative().default(0),
+    }).safeParse(req.body);
+    if(!v.success)return res.status(400).json({error:v.error.flatten()});
+
+    const requestedMode: PricingMode =
+      v.data.pricingMode ?? (v.data.price != null && v.data.price !== '' ? 'custom' : 'default');
+    let storedPrice: number | null = null;
+    if (requestedMode === 'custom') {
+      const pv = validatePositivePrice(v.data.price);
+      if (!pv.ok) return res.status(400).json({ error: pv.error });
+      storedPrice = pv.value;
+    }
+
+    const payload = {
+      name: v.data.name,
+      imageUrl: v.data.imageUrl,
+      price: storedPrice,
+      pricingMode: requestedMode,
+      active: v.data.active,
+      order: v.data.order,
+      createdAt: iso(),
+      updatedAt: iso(),
+    };
+    const ref=await db().collection(COLLECTIONS.tshirtTypes).add(payload);
+    const settingsSnap = await db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID).get();
+    const cfg = (settingsSnap.exists ? settingsSnap.data() : DEFAULT_SETTINGS) as Settings;
+    res.status(201).json(withComputedPricing({ id: ref.id, ...payload }, cfg));
+  }catch(e){next(e);}
+});
+adminRouter.patch('/tshirt-types/:id', requirePage('shirts'), async (req,res,next)=>{
+  try{
+    const v=z.object({
+      name:z.string().min(1).max(80).optional(),
+      imageUrl:z.string().url().optional(),
+      price:z.union([z.number(), z.string()]).nullable().optional(),
+      pricingMode:z.enum(['default', 'custom']).optional(),
+      active:z.boolean().optional(),
+      order:z.number().int().nonnegative().optional(),
+    }).safeParse(req.body);
+    if(!v.success)return res.status(400).json({error:v.error.flatten()});
+    const ref=db().collection(COLLECTIONS.tshirtTypes).doc(req.params.id);
+    const snap = await ref.get();
+    if(!snap.exists)return res.status(404).json({error:'T-shirt type not found'});
+
+    const update: Record<string, unknown> = { updatedAt: iso() };
+    if (v.data.name !== undefined) update.name = v.data.name;
+    if (v.data.imageUrl !== undefined) update.imageUrl = v.data.imageUrl;
+    if (v.data.active !== undefined) update.active = v.data.active;
+    if (v.data.order !== undefined) update.order = v.data.order;
+
+    if (v.data.pricingMode === 'default' || (v.data.pricingMode === undefined && v.data.price === null)) {
+      update.pricingMode = 'default';
+      update.price = null;
+    } else if (v.data.pricingMode === 'custom' || v.data.price !== undefined) {
+      const pv = validatePositivePrice(v.data.price);
+      if (!pv.ok) return res.status(400).json({ error: pv.error });
+      update.pricingMode = 'custom';
+      update.price = pv.value;
+    }
+
+    await ref.update(update);
+    res.json({ok:true});
+  }catch(e){next(e);}
+});
 adminRouter.delete('/tshirt-types/:id', requirePage('shirts'), async(req,res,next)=>{try{const ref=db().collection(COLLECTIONS.tshirtTypes).doc(req.params.id);if(!(await ref.get()).exists)return res.status(404).json({error:'T-shirt type not found'});await ref.delete();res.json({ok:true});}catch(e){next(e);}});
+adminRouter.get('/pricing', requireAnyPage(['pricing', 'shirts']), async (_req, res, next) => {
+  try {
+    const [settingsSnap, shirtsSnap] = await Promise.all([
+      db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID).get(),
+      db().collection(COLLECTIONS.tshirtTypes).orderBy('order').get(),
+    ]);
+    const cfg = (settingsSnap.exists ? settingsSnap.data() : DEFAULT_SETTINGS) as Settings;
+    res.json({
+      defaultPrice: cfg.price ?? null,
+      tshirtTypes: shirtsSnap.docs.map(d =>
+        withComputedPricing({ ...(d.data() as Omit<TshirtType, 'id'>), id: d.id }, cfg),
+      ),
+    });
+  } catch (e) { next(e); }
+});
+adminRouter.patch('/pricing/default', requirePage('pricing'), async (req, res, next) => {
+  try {
+    const input = z.object({ defaultPrice: z.union([z.number(), z.string()]) }).strict().safeParse(req.body);
+    if (!input.success) return res.status(400).json({ error: 'Provide a valid defaultPrice.' });
+    const pv = validatePositivePrice(input.data.defaultPrice);
+    if (!pv.ok) return res.status(400).json({ error: pv.error });
+
+    const ref = db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID);
+    const auditRef = db().collection(COLLECTIONS.auditLogs).doc();
+    const now = iso();
+
+    await db().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const current = (snap.exists ? snap.data() : DEFAULT_SETTINGS) as Settings;
+      const previousPrice = current.price ?? null;
+      tx.set(ref, { ...current, price: pv.value }, { merge: true });
+      tx.set(auditRef, {
+        action: 'default_price_updated',
+        actor: req.admin!.username,
+        actorRole: req.admin!.role,
+        targetId: SETTINGS_DOC_ID,
+        details: { previousPrice, newPrice: pv.value },
+        createdAt: now,
+      });
+    });
+
+    res.json({ defaultPrice: pv.value });
+  } catch (e) { next(e); }
+});
+adminRouter.patch('/pricing/tshirt-types/:id', requirePage('pricing'), async (req, res, next) => {
+  try {
+    const input = z
+      .object({
+        pricingMode: z.enum(['default', 'custom']),
+        price: z.union([z.number(), z.string()]).nullable().optional(),
+      })
+      .strict()
+      .safeParse(req.body);
+    if (!input.success) return res.status(400).json({ error: input.error.flatten() });
+
+    let nextPrice: number | null = null;
+    if (input.data.pricingMode === 'custom') {
+      const pv = validatePositivePrice(input.data.price);
+      if (!pv.ok) return res.status(400).json({ error: pv.error });
+      nextPrice = pv.value;
+    }
+
+    const shirtRef = db().collection(COLLECTIONS.tshirtTypes).doc(req.params.id);
+    const settingsRef = db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID);
+    const auditRef = db().collection(COLLECTIONS.auditLogs).doc();
+
+    const updatedShirt = await db().runTransaction(async (tx) => {
+      const [shirtSnap, settingsSnap] = await Promise.all([tx.get(shirtRef), tx.get(settingsRef)]);
+      if (!shirtSnap.exists) throw Object.assign(new Error('T-shirt type not found'), { status: 404 });
+
+      const prev = shirtSnap.data() as Omit<TshirtType, 'id'>;
+      const cfg = (settingsSnap.exists ? settingsSnap.data() : DEFAULT_SETTINGS) as Settings;
+      const now = iso();
+      tx.update(shirtRef, {
+        pricingMode: input.data.pricingMode,
+        price: nextPrice,
+        updatedAt: now,
+      });
+      tx.set(auditRef, {
+        action: 'tshirt_price_updated',
+        actor: req.admin!.username,
+        actorRole: req.admin!.role,
+        targetId: shirtRef.id,
+        details: {
+          tshirtTypeId: shirtRef.id,
+          tshirtName: prev.name,
+          previousMode: prev.pricingMode ?? (prev.price == null ? 'default' : 'custom'),
+          previousPrice: prev.price ?? null,
+          newMode: input.data.pricingMode,
+          newPrice: nextPrice,
+        },
+        createdAt: now,
+      });
+
+      return withComputedPricing(
+        { ...prev, id: shirtRef.id, pricingMode: input.data.pricingMode, price: nextPrice },
+        cfg,
+      );
+    });
+
+    res.json({ tshirtType: updatedShirt });
+  } catch (e: unknown) {
+    const err = e as { status?: number; message?: string };
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    next(e);
+  }
+});
 adminRouter.get('/payment-accounts', requirePage('payments'), async(_req,res,next)=>{try{const s=await db().collection(COLLECTIONS.paymentAccounts).orderBy('order').get();res.json({paymentAccounts:s.docs.map(d=>({id:d.id,...d.data()}))});}catch(e){next(e);}});
 adminRouter.post('/payment-accounts', requirePage('payments'), async(req,res,next)=>{try{const v=z.object({method:z.string().min(2).max(40),accountNumber:z.string().min(3).max(60),holderName:z.string().min(2).max(100),active:z.boolean().default(true),order:z.number().int().nonnegative().default(0)}).safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.flatten()});const ref=await db().collection(COLLECTIONS.paymentAccounts).add({...v.data,createdAt:iso()});res.status(201).json({id:ref.id,...v.data});}catch(e){next(e);}});
 adminRouter.patch('/payment-accounts/:id', requirePage('payments'), async(req,res,next)=>{try{const v=z.object({method:z.string().min(2).max(40).optional(),accountNumber:z.string().min(3).max(60).optional(),holderName:z.string().min(2).max(100).optional(),active:z.boolean().optional(),order:z.number().int().nonnegative().optional()}).safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.flatten()});const ref=db().collection(COLLECTIONS.paymentAccounts).doc(req.params.id);if(!(await ref.get()).exists)return res.status(404).json({error:'Payment account not found'});await ref.update(v.data);res.json({ok:true});}catch(e){next(e);}});
 adminRouter.delete('/payment-accounts/:id', requirePage('payments'), async(req,res,next)=>{try{await db().collection(COLLECTIONS.paymentAccounts).doc(req.params.id).delete();res.json({ok:true});}catch(e){next(e);}});
 adminRouter.get('/settings', requirePage('settings'), async(_req,res,next)=>{try{const d=await db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID).get();res.json({settings:d.exists?d.data():DEFAULT_SETTINGS});}catch(e){next(e);}});
-adminRouter.patch('/settings', requirePage('settings'), async(req,res,next)=>{try{const v=z.object({deadline:z.string().datetime().nullable().optional(),registrationOpen:z.boolean().optional(),oneOrderPerUser:z.boolean().optional(),allowPaymentAfterDeadline:z.boolean().optional(),limits:z.object({nameMaxLength:z.number().int().min(1).max(30),numberMin:z.number().int().min(0),numberMax:z.number().int().min(0)}).optional(),price:z.number().nonnegative().nullable().optional(),showSuperAdminAsSupport:z.boolean().optional()}).safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.flatten()});const ref=db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID);const current=(await ref.get()).data()??DEFAULT_SETTINGS;const updated={...current,...v.data,limits:v.data.limits??current.limits};if(updated.limits.numberMin>updated.limits.numberMax)return res.status(400).json({error:'numberMin cannot exceed numberMax'});await ref.set(updated,{merge:true});res.json({settings:updated});}catch(e){next(e);}});
+adminRouter.patch('/settings', requirePage('settings'), async(req,res,next)=>{try{const v=z.object({deadline:z.string().datetime().nullable().optional(),registrationOpen:z.boolean().optional(),oneOrderPerUser:z.boolean().optional(),allowPaymentAfterDeadline:z.boolean().optional(),limits:z.object({nameMaxLength:z.number().int().min(1).max(30),numberMin:z.number().int().min(0),numberMax:z.number().int().min(0)}).optional(),price:z.union([z.number(), z.string()]).nullable().optional(),showSuperAdminAsSupport:z.boolean().optional()}).safeParse(req.body);if(!v.success)return res.status(400).json({error:v.error.flatten()});let nextPrice=v.data.price;if(nextPrice!==undefined&&nextPrice!==null){const pv=validatePositivePrice(nextPrice);if(!pv.ok)return res.status(400).json({error:pv.error});nextPrice=pv.value;}const ref=db().collection(COLLECTIONS.settings).doc(SETTINGS_DOC_ID);const current=(await ref.get()).data()??DEFAULT_SETTINGS;const updated={...current,...v.data,...(nextPrice!==undefined?{price:nextPrice}:{}),limits:v.data.limits??current.limits};if(updated.limits.numberMin>updated.limits.numberMax)return res.status(400).json({error:'numberMin cannot exceed numberMax'});await ref.set(updated,{merge:true});res.json({settings:updated});}catch(e){next(e);}});
 adminRouter.get('/users', requirePage('users'), async(req,res,next)=>{try{const limit=Math.min(Number(req.query.limit)||100,300);const s=await db().collection(COLLECTIONS.users).orderBy('createdAt','desc').limit(limit).get();res.json({users:s.docs.map(d=>({id:d.id,...d.data()}))});}catch(e){next(e);}});
 adminRouter.get('/monitor/health', requirePage('health'), async (_req, res, next) => {
   try {

@@ -82,12 +82,15 @@ export interface PaymentAccount {
   order: number;
 }
 
+export type PricingMode = 'default' | 'custom';
+
 /** Document: tshirtTypes/{id} */
 export interface TshirtType {
   id: string;
   name: string;
   imageUrl: string;
   price: number | null;
+  pricingMode?: PricingMode;
   active: boolean;
   order: number;
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, ShieldAlert, Trash2, UserCheck, UserPlus } from 'lucide-react';
 import { api } from './api';
 
-export type AdminPage = 'overview' | 'orders' | 'shirts' | 'payments' | 'settings' | 'users' | 'health';
+export type AdminPage = 'overview' | 'orders' | 'shirts' | 'pricing' | 'payments' | 'settings' | 'users' | 'health';
 export type AdminRecord = {
   username: string;
   role: 'superadmin' | 'admin';
@@ -18,6 +18,7 @@ const PAGE_LABELS: { id: AdminPage; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'orders', label: 'Orders & Delivery' },
   { id: 'shirts', label: 'T-shirt designs' },
+  { id: 'pricing', label: 'Pricing' },
   { id: 'payments', label: 'Payment accounts' },
   { id: 'settings', label: 'Settings' },
   { id: 'users', label: 'Users' },
